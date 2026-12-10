@@ -47,16 +47,19 @@ data Args = Args {
 
 parseArgs :: Parser Args
 parseArgs = Args <$> parseZipOut <*> parsePort <*> parseName <*> parseMini <*> parseZipIn where
+    parseZipIn :: Parser (Maybe FilePath)
     parseZipIn = optional . strArgument $ mconcat [
         help "ACMI to serve. Otherwise reads from stdin",
         metavar "recording.zip.acmi"
         ]
+    parseZipOut :: Parser (Maybe FilePath)
     parseZipOut = optional . strOption $ mconcat [
         short 'o',
         long "output",
         help "Path to save a copy of the ACMI",
         metavar "out.zip.acmi"
         ]
+    parsePort :: Parser (Maybe Word16)
     parsePort = optional . option auto $ mconcat [
         short 'p',
         long "port",

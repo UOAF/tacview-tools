@@ -35,6 +35,7 @@ newtype Args = Args {
 
 parseArgs :: Parser Args
 parseArgs = Args <$> parseZipIn where
+    parseZipIn :: Parser (Maybe FilePath)
     parseZipIn = optional . strArgument $ mconcat [
         help "ACMI to replay. Otherwise reads from stdin and writes to stdout",
         metavar "recording.zip.acmi"
@@ -87,7 +88,7 @@ initStats dt = assert (dt >= 0) DeltaStats{..} where
     minDelta = dt
     maxDelta = dt
     totalDelta = dt
-    numDeltas = 1
+    numDeltas = 1 :: Int
 
 appendDelta :: Double -> DeltaStats -> DeltaStats
 appendDelta dt p = assert (dt >= 0) DeltaStats{..} where
