@@ -8,6 +8,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install autoconf
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          install: autoconf
+
+      # cabal runs the post-checkout-command of network outside the MSYS2 shell.
+      # That command needs sh and autoreconf on the PATH.
+      - name: Add MSYS2 to the PATH
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Build
         uses: haskell-actions/setup@v2
         id: build

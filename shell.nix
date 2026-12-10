@@ -1,4 +1,4 @@
 let pkgs = (import <nixos> {});
 in pkgs.mkShell {
-    buildInputs = with pkgs; [ zlib ];
+    buildInputs = with pkgs; [ autoconf zlib ];
 }
