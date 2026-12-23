@@ -7,12 +7,15 @@ import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as B
+import Data.ByteString.Builder.Extra (smallChunkSize)
 import Data.IORef
 import Data.List (isSuffixOf)
 import Data.Map.Strict qualified as M
 import Data.Tacview.Annotate
 import Data.Tacview (ParsedLine, showLine, zipExt, txtExt)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import System.IO
 
 -- | Write everything out when we're done.
@@ -24,8 +27,7 @@ sink mfp = do
             .| mapWhileC id
             .| mapC showLine
             .| iterMC (const . liftIO $ atomicModifyIORef' iow $ \p -> (p + 1, ()))
-            .| unlinesC
-            .| encodeUtf8C
+            .| unlinesUtf8C
         sinker src = to $ srcC src
     pure (sinker, iow)
 
@@ -34,10 +36,14 @@ sinkZip :: Channel c => FilePath -> IO (Reader c T.Text -> IO ())
 sinkZip fp = do
     let srcC source = repeatMC (liftIO $ atomically (readChannel source))
             .| mapWhileC id
-            .| unlinesC
-            .| encodeUtf8C
+            .| unlinesUtf8C
         sinker src = writeZip' fp $ srcC src
     pure sinker
+
+-- | Encodes directly into the output buffer.
+unlinesUtf8C :: ConduitT T.Text BS.ByteString (ResourceT IO) ()
+unlinesUtf8C = mapC (\t -> T.encodeUtf8Builder t <> B.char7 '\n')
+    .| builderToByteStringWith (allNewBuffersStrategy smallChunkSize)
 
 sinkStream :: Maybe FilePath -> IO (ConduitT () BS.ByteString (ResourceT IO) () -> IO ())
 sinkStream = \case
