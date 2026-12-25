@@ -61,10 +61,11 @@ main = do
 run :: Args -> IO ()
 run Args{..} = do
     start <- getTime Monotonic
-    (src, mlen, readProgress) <- Tacview.source zipInput
-    let go = snd <$> pipeline (newTBCQueueIO 1024) src runStats
-    stats <- either id absurd <$> race go (progress mlen readProgress)
-    printProgress mlen readProgress Nothing
+    stats <- Tacview.withSource zipInput $ \src mlen readProgress -> do
+        let go = snd <$> pipeline (newTBCQueueIO 1024) src runStats
+        s <- either id absurd <$> race go (progress mlen readProgress)
+        printProgress mlen readProgress Nothing
+        pure s
     end <- getTime Monotonic
     let dt = end - start
         dts = showFFloat (Just 2) (realToFrac dt :: Double) ""

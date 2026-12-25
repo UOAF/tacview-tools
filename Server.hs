@@ -131,27 +131,28 @@ withServerState tacOut f = do
             let fileStream = Just fs
             f ServerState{..}
 
+-- | If the output file fails, warn and keep serving clients.
 withFileStream :: FilePath -> (TBCQWriter Text -> IO a) -> IO a
 withFileStream tacOut f = do
     let go q = runSink q `catch` handler
-        runSink q = Tacview.sinkZip tacOut >>= ($ q)
+        runSink q = Tacview.withSinkZip tacOut ($ q)
         handler :: IOException -> IO ()
         handler e = slog $ "Error writing to " <> tacOut <> ": " <> show e
     fst <$> pipeline (newTBCQueueIO 1024) f go
 
 run :: Args -> IO ()
 run Args{..} = withServerState zipOutput $ \ss -> do
-    (src, _, _) <- Tacview.ingest shouldMinify zipInput
-    let piped = pipeline (newTBCQueueIO 1024) src (feed ss)
-    case port of
-        Just p -> do
-            -- This would be a shoe-in for race_,
-            -- except the network library still isn't tied up to WinIO,
-            -- so we block indefinitely and uncancellably (that's a word, right?)
-            -- in accept().
-            async (server ss serverName p) >>= link
-            void piped
-        Nothing -> void piped
+    Tacview.withIngest shouldMinify zipInput $ \src _ _ -> do
+        let piped = pipeline (newTBCQueueIO 1024) src (feed ss)
+        case port of
+            Just p -> do
+                -- This would be a shoe-in for race_,
+                -- except the network library still isn't tied up to WinIO,
+                -- so we block indefinitely and uncancellably (that's a word, right?)
+                -- in accept().
+                async (server ss serverName p) >>= link
+                void piped
+            Nothing -> void piped
 
     -- It's time to go.
     -- Close all clients and make sure not to not wait for anyone new.

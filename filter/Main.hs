@@ -69,20 +69,22 @@ runFilter Args{..} = do
     -- Major steps are run in their own task.
     -- They filters or modify lines, then pass the remainders to the next stage of the pipe.
     -- This parallelizes trivially; the runtime runs each task in a free thread.
-    (src, mlen, readProgress) <- Tacview.ingest Tacview.MinifiedIds zipInput
-    (dst, linesWritten) <- Tacview.sink zipInput
-    let pipe = pipeline (newTBCQueueIO 1024)
-        thenDeltas sink = fst <$> pipe src (`deltas` sink)
-        thenRewrites sink = fst <$> pipe thenDeltas (`rewrites` sink)
-        filterPipeline = fst <$> pipe thenRewrites dst
+    (FilteredLines f, i, o) <-
+        Tacview.withIngest Tacview.MinifiedIds zipInput $ \src mlen readProgress ->
+        Tacview.withSink zipInput $ \dst linesWritten -> do
+        let pipe = pipeline (newTBCQueueIO 1024)
+            thenDeltas sink = fst <$> pipe src (`deltas` sink)
+            thenRewrites sink = fst <$> pipe thenDeltas (`rewrites` sink)
+            filterPipeline = fst <$> pipe thenRewrites dst
 
-    FilteredLines f <- if noProgress
-        then filterPipeline
-        else do
-            let progressThread = progress mlen readProgress linesWritten
-            fl <- either id absurd <$> race filterPipeline progressThread
-            printProgress mlen readProgress linesWritten Nothing -- Print 100%
-            pure fl
+        fl <- if noProgress
+            then filterPipeline
+            else do
+                let progressThread = progress mlen readProgress linesWritten
+                fl <- either id absurd <$> race filterPipeline progressThread
+                printProgress mlen readProgress linesWritten Nothing -- Print 100%
+                pure fl
+        (fl, , ) <$> readIORef readProgress.lines <*> readIORef linesWritten
 
     end <- getTime Monotonic
     let dt = end - start
@@ -95,8 +97,6 @@ runFilter Args{..} = do
     hPutStrLn stderr $ show f <> " lines ignored"
     -- Hmm: https://gitlab.haskell.org/ghc/ghc/-/issues/22468
     -- https://github.com/haskell/core-libraries-committee/issues/112
-    i <- readIORef readProgress.lines
-    o <- readIORef linesWritten
     hPutStrLn stderr $ mconcat [
         show o,
         "/",

@@ -45,8 +45,7 @@ main = do
     parser >>= run
 
 run :: Args -> IO ()
-run Args{..} = do
-    (src, _, _) <- Tacview.source zipInput
+run Args{..} = Tacview.withSource zipInput $ \src _ _ ->
     void $ pipeline (newTBCQueueIO 1024) src delay
 
 delay :: Channel c => Reader c Text -> IO ()

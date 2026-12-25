@@ -15,12 +15,12 @@ import Data.Tacview.Source
 
 data ShouldMinifyIds = MinifiedIds | OriginalIds deriving stock (Eq)
 
-ingest
+withIngest
     :: ShouldMinifyIds
     -> Maybe FilePath
-    -> IO (TBCQWriter ParsedLine -> IO FilteredLines, Maybe SourceLength, SourceProgress)
-ingest mini inputPath = do
-    (src, mlen, readProgress) <- source inputPath
+    -> ((TBCQWriter ParsedLine -> IO FilteredLines) -> Maybe SourceLength -> SourceProgress -> IO r)
+    -> IO r
+withIngest mini inputPath f = withSource inputPath $ \src mlen readProgress -> do
     let pipe = pipeline (newTBCQueueIO 1024)
         ignore sink = snd <$> pipe src (`filterLines` sink)
         -- Now that we're dealing with `Reader ParsedLine -> Writer ParsedLine -> IO ()`
@@ -33,4 +33,4 @@ ingest mini inputPath = do
             when (mini == MinifiedIds) $ chain minId
             -- ...and so on for more filters.
 
-    pure (finalChain, mlen, readProgress)
+    f finalChain mlen readProgress
