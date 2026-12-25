@@ -49,16 +49,20 @@ library
                      Data.Tacview.Rewrite
                      Data.Tacview.Sink
                      Data.Tacview.Source
+                     Data.Tacview.Zip
     hs-source-dirs: lib
     build-depends: base,
+                   binary,
                    bytestring,
                    bytestring-trie,
                    conduit,
                    containers,
                    ghc,
                    hoare,
+                   microlens,
                    optparse-applicative,
                    pipes,
+                   pipes-binary,
                    pipes-bytestring,
                    stm,
                    streaming-commons,
@@ -66,7 +70,8 @@ library
                    transformers,
                    unordered-containers,
                    vector,
-                   zip
+                   zip,
+                   zlib
 
 executable tacview-filter
     import: exeopts

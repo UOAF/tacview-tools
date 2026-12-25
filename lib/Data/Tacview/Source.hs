@@ -4,21 +4,17 @@ module Data.Tacview.Source (
     SourceProgress(..)
 ) where
 
-import Codec.Archive.Zip
-import Codec.Archive.Zip.Internal qualified as ZI
-import Conduit qualified as C
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
 import Control.Exception
-import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.List (isSuffixOf)
-import Data.Map.Strict qualified as M
 import Data.Maybe
 import Data.Tacview (zipExt, txtExt)
 import Data.Tacview.Annotate
+import Data.Tacview.Zip (withFirstFileEntry)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -35,7 +31,7 @@ withBytes :: Maybe FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> I
 withBytes mfp f = case mfp of
     Nothing -> f PB.stdin Nothing
     Just fp
-        | zipExt `isSuffixOf` fp -> withZip fp $ \src -> f src . Just
+        | zipExt `isSuffixOf` fp -> withZip fp f
         | txtExt `isSuffixOf` fp -> withTxt fp f
         | otherwise -> fail "expected a .zip.acmi or .txt.acmi file"
 
@@ -45,21 +41,8 @@ withTxt fp f = withBinaryFile fp ReadMode $ \h -> do
     len <- try @IOException $ hFileSize h
     f (PB.fromHandle h) $ either (const Nothing) (Just . SourceLength) len
 
-withZip :: FilePath -> (ByteProducer -> SourceLength -> IO r) -> IO r
-withZip z f = withBinaryFile z ReadMode $ \h -> do
-    -- The zip library opens the path again to read the directory.
-    e <- withArchive z getEntries
-    when (M.null e) $ error "empty ZIP archive!"
-    let des = snd . head $ M.toList e
-    f (zipBytes h des) (SourceLength $ fromIntegral des.edUncompressedSize)
-  where
-    -- The zip library only gives us a conduit.
-    -- It wants ResourceT, but registers nothing there when we give it the handle,
-    -- so it is safe to run ResourceT separately for each step.
-    zipBytes :: Handle -> EntryDescription -> ByteProducer
-    zipBytes h des = C.runConduit $
-        C.transPipe (lift . C.runResourceT) (ZI.sourceEntryFromHandle z h des True)
-            C..| C.awaitForever (lift . yield)
+withZip :: FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
+withZip z f = withFirstFileEntry z $ \src len -> f src (SourceLength . fromIntegral <$> len)
 
 data SourceProgress = SourceProgress {
     bytes:: IORef Integer,
