@@ -7,6 +7,7 @@ import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split (Reader, Writer, stateConsumeChannelBatches', writeChannel')
 import Control.Concurrent.STM
 import GHC.Data.Word64Set qualified as WS
+import Data.HashMap.Strict qualified as HM
 import Data.Int
 import Data.Maybe
 import Data.Tacview
@@ -14,20 +15,24 @@ import Data.Tacview.Annotate
 import Data.Tacview.Warn
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Vector (Vector)
-import Data.Vector qualified as V
+
+-- | Matches objects where the given property starts with one of the given strings.
+data Rule = Rule Text [Text]
+
+matches :: Properties -> Rule -> Bool
+matches props (Rule name prefixes) = case props HM.!? name of
+    Just (Property v) -> any (`T.isPrefixOf` v) prefixes
+    _ -> False
 
 -- The ignore filter.
 -- We can either ignore objects entirely, or we can ignore all their events.
 -- To do that, we have to keep track of some state:
 
 data IgnoreFilterState = IgnoreFilterState {
-    -- | What are objects who should we totally ignore
-    --   if their properties contains one of these strings?
-    ifsIgnore :: Vector Text,
-    -- | What are objects whose events we should ignore
-    --   if their properties contains one of these strings?
-    ifsUneventful :: Vector Text,
+    -- | What objects should we totally ignore?
+    ifsIgnore :: Rule,
+    -- | What objects' events should we ignore?
+    ifsUneventful :: Rule,
     -- | What objects (by ID) are we currently ignoring?
     ifsIgnored :: TacIdSet,
     -- | What objects' (by ID) events are we currently ignoring?
@@ -44,32 +49,25 @@ startState = IgnoreFilterState{..} where
     -- but I never figured out how to give them a size or shape to show up.
     -- I was hoping it would be helpful to at least know when you hit something,
     -- but...
-    ifsIgnore = V.fromList [ "Type=Ground+Static" ] :: Vector Text
+    ifsIgnore = Rule "Type" ["Ground+Static"]
     -- It's really dumb to get hit/timeout messages for ATGM rounds,
     -- which the ground AI shoots like they're machine gun ammo.
-    (ifsUneventful :: Vector Text) = V.fromList [
-        "Name=BGM-71 TOW",
-        "Name=M72 LAW",
-        "Name=M47 Dragon ATGM",
-        "Name=AT-4" ]
+    ifsUneventful = Rule "Name" [
+        "BGM-71 TOW",
+        "M72 LAW",
+        "M47 Dragon ATGM",
+        "AT-4" ]
     ifsIgnored = WS.empty
     ifsEventsIgnored = WS.empty
     ifsLinesDropped = 0 :: Int64
 
--- | Given a line and its object ID, update the list of things we're ignoring
+-- | Given an object's ID and properties, update the list of things we're ignoring
 --   and the list of things whose events we're ignoring.
-updateIgnores :: TacId -> Text -> IgnoreFilterState -> IgnoreFilterState
-updateIgnores i l fs = fs { ifsIgnored = newIg, ifsEventsIgnored = newEvIg } where
-    (newIg, newEvIg) = go
-    go
-      -- If the line matches against any of our strings to ignore,
-      -- insert the ID into the ignore set
-      | any (`T.isInfixOf` l) fs.ifsIgnore = (WS.insert i fs.ifsIgnored, fs.ifsEventsIgnored)
-      -- If the line matches against any of our strings of events to ignore,
-      -- insert the ID into the events ignore set
-      | any (`T.isInfixOf` l) fs.ifsUneventful = (fs.ifsIgnored, WS.insert i fs.ifsEventsIgnored)
-      -- Otherwise everything is unchanged.
-      | otherwise = (fs.ifsIgnored, fs.ifsEventsIgnored)
+updateIgnores :: TacId -> Properties -> IgnoreFilterState -> IgnoreFilterState
+updateIgnores i props fs
+    | props `matches` fs.ifsIgnore = fs { ifsIgnored = WS.insert i fs.ifsIgnored }
+    | props `matches` fs.ifsUneventful = fs { ifsEventsIgnored = WS.insert i fs.ifsEventsIgnored }
+    | otherwise = fs
 
 -- | Remove the given object ID from the list of things we're ignoring
 --   and the list of things whose events we're ignoring.
@@ -106,8 +104,8 @@ filterLines source sink = whileIO "while parsing and filtering lines" . withBadL
             let (filtered, nextState) = go p
                 -- Property lines will update our ignore lists,
                 -- then get filtered on the _updated_ version of those, fs'
-                go (PropLine pid _) = (p', fs') where
-                    fs' = updateIgnores pid l fs
+                go (PropLine pid props) = (p', fs') where
+                    fs' = updateIgnores pid props fs
                     p' = unlessMaybe (WS.member pid fs'.ifsIgnored) p
                 -- Skip a removal line if we're ignoring the object.
                 -- The next state is the current one with the ID removed.
