@@ -8,16 +8,18 @@ import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
 import Control.Exception
+import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.List (isSuffixOf)
 import Data.Maybe
 import Data.Tacview (zipExt, txtExt)
 import Data.Tacview.Annotate
-import Data.Tacview.Zip (withFirstFileEntry)
+import Data.Tacview.Zip (Ending(..), withFirstFileEntry)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Pipes
 import Pipes.ByteString qualified as PB
 import Pipes.Prelude qualified as P
@@ -25,11 +27,11 @@ import System.IO
 
 newtype SourceLength = SourceLength { unLength :: Integer }
 
-type ByteProducer = Producer BS.ByteString IO ()
+type ByteProducer = Producer BS.ByteString IO Ending
 
 withBytes :: Maybe FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
 withBytes mfp f = case mfp of
-    Nothing -> f PB.stdin Nothing
+    Nothing -> f (Complete <$ PB.stdin) Nothing
     Just fp
         | zipExt `isSuffixOf` fp -> withZip fp f
         | txtExt `isSuffixOf` fp -> withTxt fp f
@@ -39,7 +41,7 @@ withTxt :: FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
 withTxt fp f = withBinaryFile fp ReadMode $ \h -> do
     -- A named pipe has no size.
     len <- try @IOException $ hFileSize h
-    f (PB.fromHandle h) $ either (const Nothing) (Just . SourceLength) len
+    f (Complete <$ PB.fromHandle h) $ either (const Nothing) (Just . SourceLength) len
 
 withZip :: FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
 withZip z f = withFirstFileEntry z $ \src len -> f src (SourceLength . fromIntegral <$> len)
@@ -60,18 +62,26 @@ withSource mfp f = withBytes mfp $ \src len -> do
         go c l = do
             atomically $ writeChannel' c l
             atomicModifyIORef' prog.lines $ \p -> (p + 1, ())
-        run c = whileIO ("while reading " <> fromMaybe "stdin" mfp) $
-            runEffect $ for (decodeLines $ src >-> P.chain countBytes) (lift . go c)
+        name = fromMaybe "stdin" mfp
+        run c = whileIO ("while reading " <> name) $ do
+            ending <- runEffect $ for (decodeLines $ src >-> P.chain countBytes) (lift . go c)
+            when (ending == Truncated) $ do
+                -- Start a new line, since there might be a progress line here.
+                -- Use one write so that the progress thread can't print in the middle.
+                T.hPutStr stderr $ "\nwarning: " <> T.pack name <> " is truncated! Using what's there.\n"
+                hFlush stderr
     f run len prog
 
 -- | Splits UTF-8 bytes into lines.
 --
 -- This takes a 'Producer' instead of being a 'Pipe' because a 'Pipe' can't see the end of its input,
 -- and we must emit a last line that has no newline.
-decodeLines :: ByteProducer -> Producer Text IO ()
+decodeLines :: ByteProducer -> Producer Text IO Ending
 decodeLines = loop BS.empty where
     loop partial src = lift (next src) >>= \case
-        Left () -> emit partial
+        Left Complete -> Complete <$ emit partial
+        -- The last line was cut somewhere, and half a line can fail to parse, or parse as a wrong value.
+        Left Truncated -> pure Truncated
         Right (b, rest) -> do
             -- Join these first. The backslash and its line break can come in different chunks.
             let (complete, partial') = splitAfterLastLine $ partial <> b

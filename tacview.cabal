@@ -59,7 +59,6 @@ library
                    containers,
                    ghc,
                    hoare,
-                   microlens,
                    optparse-applicative,
                    pipes,
                    pipes-binary,

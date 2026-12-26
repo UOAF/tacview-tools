@@ -11,7 +11,6 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Word
 import GHC.IO.Exception
-import Lens.Micro ((^.))
 import Pipes
 import Pipes.Binary (DecodingError(..))
 import Pipes.Binary qualified as PBin
@@ -138,14 +137,27 @@ extraFields efSize mZ64 = do
         (Just _, Just _) -> fail "found more than one Zip64 Extended Information Extra Fields"
         _ -> extraFields (efSize - nextSize) (mZ64 <|> mNext)
 
-inflate :: Producer ByteString IO r -> Producer ByteString IO (Producer ByteString IO r)
+-- | Whether we got all of an entry, or the file ended first.
+data Ending = Complete | Truncated deriving stock (Eq, Show)
+
+-- | Yields the given number of bytes.
+stored :: Word64 -> Producer ByteString IO r -> Producer ByteString IO Ending
+stored 0 _ = pure Complete
+stored n p = lift (next p) >>= \case
+    Left _ -> pure Truncated
+    Right (buf, pNext)
+        | len <= n -> yield buf >> stored (n - len) pNext
+        | otherwise -> yield (BS.take (fromIntegral n) buf) >> pure Complete
+        where len = fromIntegral $ BS.length buf
+
+inflate :: Producer ByteString IO r -> Producer ByteString IO (Ending, Producer ByteString IO r)
 inflate = go (decompressIO rawFormat defaultDecompressParams)
     where go zdec p = case zdec of
             DecompressInputRequired feed -> do
                 lift (next p) >>= \case
                     Left rest -> do
                         -- EOF!?
-                        -- We shouldn't get here just reading the first entry
+                        -- Unless the file is truncated, we shouldn't get here just reading the first entry
                         -- (there's the central directory and all sorts of fun to follow!)
                         -- Feed the zlib decoder "done" to get whatever output it has left:
                         s <- lift $ feed BS.empty
@@ -162,10 +174,11 @@ inflate = go (decompressIO rawFormat defaultDecompressParams)
                 yield out
                 s <- lift getNext
                 go s p
-            DecompressStreamEnd rest -> pure $ yield rest >> p
+            DecompressStreamEnd rest -> pure (Complete, yield rest >> p)
+            DecompressStreamError TruncatedInput -> pure (Truncated, p)
             DecompressStreamError err -> lift $ throwIO err
 
-withFirstFileEntry :: FilePath -> (Producer ByteString IO () -> Maybe Word64 -> IO a) -> IO a
+withFirstFileEntry :: FilePath -> (Producer ByteString IO Ending -> Maybe Word64 -> IO a) -> IO a
 withFirstFileEntry z act = withBinaryFile z ReadMode $ \h -> do
     let hp = PByte.fromHandle h :: Producer ByteString IO ()
     (entryOrErr, rest) <- runStateT (PBin.decodeGet fileEntry) hp
@@ -177,10 +190,10 @@ withFirstFileEntry z act = withBinaryFile z ReadMode $ \h -> do
     let ulen = mfilter (/= 0) entry.uncompressedLength
     case entry.method of
         Stored -> case entry.compressedLength of
-            Just clen -> act (void $ rest ^. PByte.splitAt clen) ulen
+            Just clen -> act (stored clen rest) ulen
             -- Deflate marks its own end, but nothing marks the end of stored data.
             Nothing -> bail "Can't read a streamed ZIP entry that is Stored without a length"
-        Deflated -> act (void $ inflate rest) ulen
+        Deflated -> act (fst <$> inflate rest) ulen
 
 zipError :: FilePath -> Handle -> String -> IO a
 zipError fp h e = ioError $ IOError (Just h) ProtocolError "" e Nothing (Just fp)
