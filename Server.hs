@@ -33,6 +33,7 @@ import Foreign.StablePtr
 import Network.Socket
 import Network.Socket.ByteString qualified as NBS
 import Options.Applicative
+import System.Exit
 import System.IO
 import System.IO.Unsafe
 import System.Timeout
@@ -131,14 +132,18 @@ withServerState tacOut f = do
             let fileStream = Just fs
             f ServerState{..}
 
--- | If the output file fails, warn and keep serving clients.
+-- | If the output file fails, warn and keep serving clients, then exit with an error once we're done.
 withFileStream :: FilePath -> (TBCQWriter Text -> IO a) -> IO a
 withFileStream tacOut f = do
-    let go q = runSink q `catch` handler
-        runSink q = Tacview.withSinkZip tacOut ($ q)
-        handler :: IOException -> IO ()
-        handler e = slog $ "Error writing to " <> tacOut <> ": " <> show e
-    fst <$> pipeline (newTBCQueueIO 1024) f go
+    -- Open the file here and not around the pipeline, so that a failed open is also just a warning.
+    let go q = (Tacview.withSinkZip tacOut ($ q) >> pure True) `catch` warn
+        warn :: IOException -> IO Bool
+        warn e = do
+            slog $ "Warning: can't save a copy to " <> tacOut <> ", continuing without it: " <> show e
+            pure False
+    (res, saved) <- pipeline (newTBCQueueIO 1024) f go
+    unless saved exitFailure
+    pure res
 
 run :: Args -> IO ()
 run Args{..} = withServerState zipOutput $ \ss -> do
@@ -156,7 +161,9 @@ run Args{..} = withServerState zipOutput $ \ss -> do
 
     -- It's time to go.
     -- Close all clients and make sure not to not wait for anyone new.
-    slog $ "End of input" <> maybe "" (", finishing " <>) zipOutput
+    -- If the output file failed, its end of the pipeline already closed the channel.
+    saving <- atomically $ maybe (pure False) (fmap not . isClosedChannel) ss.fileStream
+    slog $ "End of input" <> if saving then maybe "" (", finishing " <>) zipOutput else ""
     atomically $ do
         writeTVar ss.closing True
         clients <- readTVar ss.clients

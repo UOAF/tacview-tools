@@ -6,7 +6,6 @@ import Conduit qualified as C
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
-import Control.Exception
 import Control.Monad
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as B
@@ -16,7 +15,6 @@ import Data.IORef
 import Data.List (isSuffixOf)
 import Data.Map.Strict qualified as M
 import Data.Streaming.ByteString.Builder (allNewBuffersStrategy, newByteStringBuilderRecv)
-import Data.Tacview.Annotate
 import Data.Tacview (ParsedLine, showLine, zipExt, txtExt)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -70,7 +68,7 @@ unlinesUtf8 src = do
 
 withOutput :: Maybe FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withOutput mfp f = case mfp of
-    Nothing -> f $ \src -> whileIO "while writing to stdout" $ do
+    Nothing -> f $ \src -> do
         runEffect $ src >-> PB.toHandle stdout
         hFlush stdout
     Just fp
@@ -83,21 +81,10 @@ withOutput mfp f = case mfp of
 
 withTxt :: FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withTxt fp f = withBinaryFile fp WriteMode $ \h ->
-    f $ \src -> writing fp h . runEffect $ src >-> PB.toHandle h
+    f $ \src -> runEffect $ src >-> PB.toHandle h
 
 withZip :: FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
-withZip fp f = withBinaryFile fp WriteMode $ \h -> f $ writing fp h . writeZip h
-
--- | Annotates errors from the given writes, and from closing the handle after them.
---
--- The last writes happen when the handle closes, so they can fail there.
--- If we left that to 'withBinaryFile', its error would have no annotation,
--- and would replace the error from the write that failed first.
--- Closing a handle again does nothing.
-writing :: FilePath -> Handle -> IO () -> IO ()
-writing fp h act = whileIO ("while writing to " <> fp) $ do
-    act `onException` try @IOException (hClose h)
-    hClose h
+withZip fp f = withBinaryFile fp WriteMode $ \h -> f $ writeZip h
 
 writeZip :: Handle -> ByteProducer -> IO ()
 writeZip h src = do
