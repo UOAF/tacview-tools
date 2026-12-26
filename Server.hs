@@ -93,8 +93,8 @@ data ServerState = ServerState {
     --   addressed by the client address (mostly so they can easily deregister themselves)
     --   Each value is a whole batch of lines, so a client gets all of a batch or is dropped.
     clients :: TVar (Map SockAddr (TBCQWriter [Text])),
-    -- | Hack: Since accept() insn't cancellable yet,
-    --         we want a way to wait for /new/ workers after we start to quit.
+    -- | Set once we start to quit, so newly-arrived clients (which might be handshaking still)
+    --   don't register afterwards.
     closing :: TVar Bool,
     -- | "Global" `0,...` lines that should be sent as a prologue to each client as they connect
     globalLines :: TVar (Vector Text),
@@ -146,13 +146,8 @@ run Args{..} =
     let piped = pipeline (newTBCQueueIO 1024) src (feed ss)
     case port of
         Just p -> do
-            -- This would be a shoe-in for race_,
-            -- except the network library still isn't tied up to WinIO,
-            -- so we block indefinitely and uncancellably (that's a word, right?)
-            -- in accept().
             name <- argText serverName
-            async (server ss name p) >>= link
-            void piped
+            race_ (server ss name p) piped
         Nothing -> void piped
 
     -- It's time to go.
