@@ -66,7 +66,7 @@ nameTrie = Trie.fromList [
     ("SA-11", rename "SA-11 Gadfly" . aaa),
     ("SA-15", rename "SA-15 Gauntlet" . aaa),
     ("SA-16", rename "SA-16 Gimlet" . manpad),
-    ("SA-17", rename "SA-15 Grizzly" . aaa),
+    ("SA-17", rename "SA-17 Grizzly" . aaa),
     ("SA-18", rename "SA-18 Grouse" . manpad),
     ("SA-19", rename "SA-19 Grison" . aaa),
     ("SA-20", rename "SA-20 Gargoyle" . aaa),
