@@ -313,14 +313,15 @@ async' f = async $ do
     bracket (newStablePtr mytid) freeStablePtr (const f)
 
 serve :: ServerState -> Text -> Socket -> SockAddr -> IO ()
-serve ss serverName sock who = c `finally` close sock where
-    c = serve' ss serverName sock who `catch` handler
+serve ss serverName sock who = (c `catch` handler) `finally` close sock where
+    c = do
+        ok <- doHandshake serverName sock who
+        when ok $ serve' ss sock who
     handler :: IOException -> IO ()
     handler e = slog $ show who <> " hung up: " <> show e
 
-serve' :: ServerState -> Text -> Socket -> SockAddr -> IO ()
-serve' ss serverName sock who = do
-    doHandshake serverName sock who
+serve' :: ServerState -> Socket -> SockAddr -> IO ()
+serve' ss sock who = do
     (chanW, chanR) <- split <$> newTBCQueueIO 2048
     let register = atomically $ do
             lastCall <- readTVar ss.closing
@@ -354,18 +355,23 @@ serve' ss serverName sock who = do
                     NBS.sendAll sock . T.encodeUtf8 . T.unlines $ concat drainedBatches
                     loop
 
-doHandshake :: Text -> Socket -> SockAddr ->  IO ()
+-- | Returns True if we should serve the client.
+doHandshake :: Text -> Socket -> SockAddr -> IO Bool
 doHandshake tname sock who = do
     slog $ show who <> " handshake"
     let sh = serverHandshake tname
     NBS.sendAll sock sh
     mresponse <- timeout (round 5e6) $ parseClientHandshake <$> rxClientHandshake sock ""
     case mresponse of
-        Nothing -> slog $ show who <> " timed out"
-        Just (Left e) -> slog $ show who <> " had bad handshake:\n" <> T.unpack e
+        Nothing -> do
+            slog $ show who <> " timed out"
+            pure False
+        Just (Left e) -> do
+            slog $ show who <> " had bad handshake:\n" <> T.unpack e
+            pure False
         Just (Right c) -> do
             slog $ show who <> " connected as " <> T.unpack c
-
+            pure True
 
 serverHandshake :: Text -> BS.ByteString
 serverHandshake tname = T.encodeUtf8 $
@@ -374,20 +380,20 @@ serverHandshake tname = T.encodeUtf8 $
     tname <> "\n" <>
     "0\0"
 
--- Receive until we have four lines
+-- Receive until we get the whole handshake, or until there's too much for it to be one.
 rxClientHandshake :: Socket -> BS.ByteString -> IO Text
-rxClientHandshake sock acc = do
-    -- Just reparse every time lol - it's four measley lines
-    let t = T.decodeUtf8Lenient acc
-    if length (T.lines t) >= 4
-        then pure t
-        else do
-            moar <- NBS.recv sock 2048 -- Don't need lazy byte string, we'll do this once or twice.
-            rxClientHandshake sock $ acc <> moar
+rxClientHandshake sock acc
+    | BS.elem 0 acc || BS.length acc > 4096 = pure $ T.decodeUtf8Lenient acc
+    | otherwise = do
+        moar <- NBS.recv sock 2048 -- Don't need lazy byte string, we'll do this once or twice.
+        when (BS.null moar) . throwIO $ userError "connection closed during handshake"
+        rxClientHandshake sock $ acc <> moar
 
+-- | Gets the client's name.
+--
+-- The last line is a hash of the password, or 0 without one.
+-- We don't have a password, so take whatever the client has saved.
 parseClientHandshake :: Text -> Either Text Text
-parseClientHandshake cs
-    | "XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n" `T.isPrefixOf` cs &&
-      "\n0\0" `T.isSuffixOf` cs = Right $ T.lines cs !! 2
-    | otherwise = Left cs
-
+parseClientHandshake cs = case T.split (== '\n') <$> T.stripSuffix "\0" cs of
+    Just ["XtraLib.Stream.0", "Tacview.RealTimeTelemetry.0", name, _password] -> Right name
+    _ -> Left cs
