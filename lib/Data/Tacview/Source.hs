@@ -8,7 +8,6 @@ import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
 import Control.Exception
-import Control.Monad
 import Data.ByteString qualified as BS
 import Data.IORef
 import Data.List (isSuffixOf)
@@ -65,11 +64,14 @@ withSource mfp f = withBytes mfp $ \src len -> do
         name = fromMaybe "stdin" mfp
         run c = whileIO ("while reading " <> name) $ do
             ending <- runEffect $ for (decodeLines $ src >-> P.chain countBytes) (lift . go c)
-            when (ending == Truncated) $ do
-                -- Start a new line, since there might be a progress line here.
-                -- Use one write so that the progress thread can't print in the middle.
-                T.hPutStr stderr $ "\nwarning: " <> T.pack name <> " is truncated! Using what's there.\n"
-                hFlush stderr
+            case ending of
+                Complete -> pure ()
+                Truncated -> warn "is truncated! Using what's there."
+                Corrupt -> warn "is corrupt! Some data may be wrong."
+        warn msg = do
+            -- Add new lines since we might have printed progress on the current one.
+            T.hPutStr stderr $ "\nwarning: " <> T.pack name <> " " <> msg <> "\n"
+            hFlush stderr
     f run len prog
 
 -- | Splits UTF-8 bytes into lines.
@@ -79,9 +81,9 @@ withSource mfp f = withBytes mfp $ \src len -> do
 decodeLines :: ByteProducer -> Producer Text IO Ending
 decodeLines = loop BS.empty where
     loop partial src = lift (next src) >>= \case
-        Left Complete -> Complete <$ emit partial
         -- The last line was cut somewhere, and half a line can fail to parse, or parse as a wrong value.
         Left Truncated -> pure Truncated
+        Left ending -> ending <$ emit partial
         Right (b, rest) -> do
             -- Join these first. The backslash and its line break can come in different chunks.
             let (complete, partial') = splitAfterLastLine $ partial <> b

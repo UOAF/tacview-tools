@@ -57,6 +57,7 @@ library
                    bytestring-trie,
                    conduit,
                    containers,
+                   digest,
                    ghc,
                    hoare,
                    optparse-applicative,

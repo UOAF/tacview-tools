@@ -9,6 +9,7 @@ import Data.Binary.Get
 import Data.Bits
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Digest.CRC32 (crc32Update)
 import Data.Word
 import GHC.IO.Exception
 import Pipes
@@ -22,6 +23,7 @@ data CompressionMethod = Stored | Deflated
 
 data FileEntry = FileEntry {
     method :: !CompressionMethod,
+    crc :: !(Maybe Word32),
     -- Nothing if the ZIP was streamed: the writer didn't know the lengths until after the data.
     compressedLength :: Maybe Word64,
     uncompressedLength :: Maybe Word64
@@ -40,7 +42,8 @@ fileEntry = do
     -- in a "data descriptor".
     -- Some writers set the bit but provide the sizes anyway. Use those.
     let streamed = testBit flags 3
-        known len = if streamed && len == 0 then Nothing else Just len
+        known :: (Eq n, Num n) => n -> Maybe n
+        known n = if streamed && n == 0 then Nothing else Just n
     -- compression method              2 bytes
     method <- getWord16le >>= \case
         0 -> pure Stored
@@ -48,8 +51,9 @@ fileEntry = do
         _ -> fail "ZIP entry isn't Stored or Deflated"
     -- last mod file time              2 bytes
     -- last mod file date              2 bytes
+    skip 4
     -- crc-32                          4 bytes
-    skip 8
+    ecrc <- known <$> getWord32le
     -- compressed size                 4 bytes
     csize <- getWord32le
     -- uncompressed size               4 bytes
@@ -64,12 +68,12 @@ fileEntry = do
     mZ64 <- extraFields (fromIntegral extraFieldLength) Nothing
     case mZ64 of
         Nothing -> pure $
-            FileEntry method (known $ fromIntegral csize) (known $ fromIntegral usize)
+            FileEntry method ecrc (known $ fromIntegral csize) (known $ fromIntegral usize)
         Just z64 -> do
             -- Some writers include the Zip64 field even when the 32-bit sizes are valid.
             -- The standard forbids this, but life is chaos.
             let pick size32 size64 = if size32 == 0xFFFFFFFF then size64 else fromIntegral size32
-            pure $ FileEntry method
+            pure $ FileEntry method ecrc
                 (known . pick csize $ zip64CompressedSize z64)
                 (known . pick usize $ zip64OriginalSize z64)
 
@@ -137,17 +141,78 @@ extraFields efSize mZ64 = do
         (Just _, Just _) -> fail "found more than one Zip64 Extended Information Extra Fields"
         _ -> extraFields (efSize - nextSize) (mZ64 <|> mNext)
 
--- | Whether we got all of an entry, or the file ended first.
-data Ending = Complete | Truncated deriving stock (Eq, Show)
+-- | Whether we got all of an entry, the file ended first, or the data doesn't match its CRC-32.
+data Ending = Complete | Truncated | Corrupt deriving stock (Eq, Show)
+
+-- | Passes bytes through, and returns their CRC-32.
+withCrc :: Producer ByteString IO r -> Producer ByteString IO (Word32, r)
+withCrc = go 0 where
+    go !c p = lift (next p) >>= \case
+        Left r -> pure (c, r)
+        Right (buf, pNext) -> yield buf >> go (crc32Update c buf) pNext
+
+-- | The CRC-32 that follows a streamed entry.
+--
+-- @
+--   4.3.9  Data descriptor:
+--
+--        crc-32                          4 bytes
+--        compressed size                 4 bytes
+--        uncompressed size               4 bytes
+--
+--      4.3.9.1 This descriptor MUST exist if bit 3 of the general
+--      purpose bit flag is set (see below).  It is byte aligned
+--      and immediately follows the last byte of compressed data.
+--      This descriptor SHOULD be used only when it was not possible to
+--      seek in the output .ZIP file, e.g., when the output .ZIP file
+--      was standard output or a non-seekable device.  For ZIP64(tm) format
+--      archives, the compressed and uncompressed sizes are 8 bytes each.
+--
+--      4.3.9.2 When compressing files, compressed and uncompressed sizes
+--      SHOULD be stored in ZIP64 format (as 8 byte values) when a
+--      file's size exceeds 0xFFFFFFFF.   However ZIP64 format MAY be
+--      used regardless of the size of a file.  When extracting, if
+--      the zip64 extended information extra field is present for
+--      the file the compressed and uncompressed sizes will be 8
+--      byte values.
+--
+--      4.3.9.3 Although not originally assigned a signature, the value
+--      0x08074b50 has commonly been adopted as a signature value
+--      for the data descriptor record.  Implementers SHOULD be
+--      aware that ZIP files MAY be encountered with or without this
+--      signature marking data descriptors and SHOULD account for
+--      either case when reading ZIP files to ensure compatibility
+-- @
+descriptorCrc :: Get Word32
+descriptorCrc = getWord32le >>= \case
+    -- 'PK78'
+    0x08074b50 -> getWord32le
+    c -> pure c
+
+-- | Checks an entry's data against its CRC-32, from the header or else from the data descriptor.
+checked :: Maybe Word32 -> Producer ByteString IO (Ending, Producer ByteString IO r) -> Producer ByteString IO Ending
+checked mcrc p = withCrc p >>= \case
+    (actual, (Complete, rest)) -> do
+        expected <- case mcrc of
+            Just c -> pure $ Right c
+            Nothing -> lift $ evalStateT (PBin.decodeGet descriptorCrc) rest
+        pure $ case expected of
+            Right c | c /= actual -> Corrupt
+            -- If the file ends before the data descriptor, we still have all the data.
+            _ -> Complete
+    (_, (ending, _)) -> pure ending
 
 -- | Yields the given number of bytes.
-stored :: Word64 -> Producer ByteString IO r -> Producer ByteString IO Ending
-stored 0 _ = pure Complete
+stored :: Word64 -> Producer ByteString IO r -> Producer ByteString IO (Ending, Producer ByteString IO r)
+stored 0 p = pure (Complete, p)
 stored n p = lift (next p) >>= \case
-    Left _ -> pure Truncated
+    Left r -> pure (Truncated, pure r)
     Right (buf, pNext)
         | len <= n -> yield buf >> stored (n - len) pNext
-        | otherwise -> yield (BS.take (fromIntegral n) buf) >> pure Complete
+        | otherwise -> do
+            let (ours, after) = BS.splitAt (fromIntegral n) buf
+            yield ours
+            pure (Complete, yield after >> pNext)
         where len = fromIntegral $ BS.length buf
 
 inflate :: Producer ByteString IO r -> Producer ByteString IO (Ending, Producer ByteString IO r)
@@ -190,10 +255,10 @@ withFirstFileEntry z act = withBinaryFile z ReadMode $ \h -> do
     let ulen = mfilter (/= 0) entry.uncompressedLength
     case entry.method of
         Stored -> case entry.compressedLength of
-            Just clen -> act (stored clen rest) ulen
+            Just clen -> act (checked entry.crc $ stored clen rest) ulen
             -- Deflate marks its own end, but nothing marks the end of stored data.
             Nothing -> bail "Can't read a streamed ZIP entry that is Stored without a length"
-        Deflated -> act (fst <$> inflate rest) ulen
+        Deflated -> act (checked entry.crc $ inflate rest) ulen
 
 zipError :: FilePath -> Handle -> String -> IO a
 zipError fp h e = ioError $ IOError (Just h) ProtocolError "" e Nothing (Just fp)
