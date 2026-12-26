@@ -7,7 +7,6 @@ import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split (Reader, Writer, stateConsumeChannelBatches', writeChannel')
 import Control.Concurrent.STM
 import GHC.Data.Word64Set qualified as WS
-import Data.HashMap.Strict qualified as HM
 import Data.Int
 import Data.Maybe
 import Data.Tacview
@@ -107,9 +106,9 @@ filterLines source sink = whileIO "while parsing and filtering lines" . withBadL
             let (filtered, nextState) = go p
                 -- Property lines will update our ignore lists,
                 -- then get filtered on the _updated_ version of those, fs'
-                go (PropLine pid rawProps) = (p', fs') where
+                go (PropLine pid _) = (p', fs') where
                     fs' = updateIgnores pid l fs
-                    p' = unlessMaybe (WS.member pid fs'.ifsIgnored) (PropLine pid $ sansG rawProps)
+                    p' = unlessMaybe (WS.member pid fs'.ifsIgnored) p
                 -- Skip a removal line if we're ignoring the object.
                 -- The next state is the current one with the ID removed.
                 go (RemLine r) = (p', fs') where
@@ -128,8 +127,3 @@ filterLines source sink = whileIO "while parsing and filtering lines" . withBadL
             pure nextState'
 
     pure $ FilteredLines endState.ifsLinesDropped
-
--- | The BMS server currently serves BS g-force measurements which are always 0,
--- so then Tacview sessions show everything at 0G.
-sansG :: Properties -> Properties
-sansG = HM.delete "LateralGForce" . HM.delete "LongitudinalGForce" . HM.delete "VerticalGForce"

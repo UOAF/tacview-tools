@@ -187,10 +187,16 @@ parseProperty pl = case T.break (== '=') pl of
             ok !p = Right (k, p)
             -- We do a little special casing, eh?
             in if
-                | k == "T" -> ok . Position . V.fromList $ shaveZeroes <$> T.split (== '|') v
+                -- Build the vector at its exact size, without a list from T.split.
+                | k == "T" -> ok . Position $ V.unfoldrExactN (T.count "|" v + 1) nextCoord v
                 | k == "FocusedTarget" -> ok . Referencing =<< parseId v
                 | "LockedTarget" `T.isPrefixOf` k -> ok . Referencing =<< parseId v
                 | otherwise -> ok . Property $ shaveZeroes v
+  where
+    nextCoord s = let
+        (c, rest) = T.break (== '|') s
+        !shaved = shaveZeroes c
+        in (shaved, T.drop 1 rest)
 
 type Properties = HashMap Text Property
 
@@ -206,8 +212,16 @@ showProperties ps = -- Finagling - get T= first
 
 -- | Properties are comma-separated, with the first one being the `TacId`
 -- (which we've already parsed)
+--
+-- The BMS server currently serves BS g-force measurements which are always 0,
+-- so then Tacview sessions show everything at 0G. Skip them.
+--
+-- Skipping them before we parse them (instead of deleting keys from from the 'Properties' map)
+-- saves substantial time and memory.
 lineProperties :: Text -> Either Text Properties
-lineProperties t = HM.fromList <$> traverse parseProperty (tail $ splitOnUnescapedCommas t)
+lineProperties t = HM.fromList <$> traverse parseProperty props where
+    props = filter (not . isGForce) . tail $ splitOnUnescapedCommas t
+    isGForce p = any (`T.isPrefixOf` p) ["LateralGForce=", "LongitudinalGForce=", "VerticalGForce="]
 
 splitOnUnescapedCommas :: Text -> [Text]
 splitOnUnescapedCommas t
