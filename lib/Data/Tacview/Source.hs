@@ -88,12 +88,27 @@ withSource mfp f = withBytes mfp $ \src len -> do
 decodeLines :: ByteProducer -> Producer Text IO ()
 decodeLines = loop BS.empty where
     loop partial src = lift (next src) >>= \case
-        Left () -> unless (BS.null partial) $ decode partial >>= yield
-        Right (b, rest) -> case BS.elemIndexEnd 10 b of
-            Nothing -> loop (partial <> b) rest
-            Just i -> do
-                let (complete, partial') = BS.splitAt (i + 1) b
-                -- 'T.lines' uses memchr.
-                decode (partial <> complete) >>= each . T.lines
-                loop partial' rest
-    decode b = either (lift . throwIO) pure $ T.decodeUtf8' b
+        Left () -> emit partial
+        Right (b, rest) -> do
+            -- Join these first. The backslash and its line break can come in different chunks.
+            let (complete, partial') = splitAfterLastLine $ partial <> b
+            emit complete
+            loop partial' rest
+    emit b = either (lift . throwIO) (each . joinEscaped . T.lines) $ T.decodeUtf8' b
+
+-- | Split after the last line break that isn't escaped.
+splitAfterLastLine :: BS.ByteString -> (BS.ByteString, BS.ByteString)
+splitAfterLastLine b = go b where
+    go s = case BS.elemIndexEnd 10 s of
+        Nothing -> (BS.empty, b)
+        Just i
+            | any (`BS.isSuffixOf` before) ["\\", "\\\r"] -> go before
+            | otherwise -> BS.splitAt (i + 1) b
+            where before = BS.take i s
+
+-- | Join each line that ends with an escaped line break to the next one.
+joinEscaped :: [Text] -> [Text]
+joinEscaped (x : y : xs)
+    | any (`T.isSuffixOf` x) ["\\", "\\\r"] = joinEscaped $ (x <> "\n" <> y) : xs
+    | otherwise = x : joinEscaped (y : xs)
+joinEscaped rest = rest
