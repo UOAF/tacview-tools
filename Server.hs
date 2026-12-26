@@ -166,7 +166,7 @@ run Args{..} =
 
     -- ...and wait for clients to finish.
     when (isJust port) $ slog "Waiting a for clients to finish..."
-    void $ timeout (round 5e6) $ do
+    void $ timeout 5_000_000 $ do
         atomically $ do
             clients <- readTVar ss.clients
             check $ M.null clients
@@ -352,7 +352,7 @@ doHandshake tname sock who = do
     slog $ T.show who <> " handshake"
     let sh = serverHandshake tname
     NBS.sendAll sock sh
-    mresponse <- timeout (round 5e6) $ parseClientHandshake <$> rxClientHandshake sock ""
+    mresponse <- timeout 5_000_000 $ parseClientHandshake <$> rxClientHandshake sock ""
     case mresponse of
         Nothing -> do
             slog $ T.show who <> " timed out"

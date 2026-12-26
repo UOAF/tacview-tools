@@ -6,6 +6,7 @@ import Control.Concurrent.STM
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as B
 import Data.IORef
+import Data.Int
 import Data.List (isSuffixOf)
 import Data.Tacview (ParsedLine, showLine, zipExt, txtExt)
 import Data.Tacview.Zip (writeZip)
@@ -23,7 +24,7 @@ type ByteProducer = Producer BS.ByteString IO ()
 -- or @stdout@ if the path is @Nothing@.
 withSink :: Channel c
     => Maybe FilePath
-    -> ((Reader c ParsedLine -> IO ()) -> IORef Integer -> IO r)
+    -> ((Reader c ParsedLine -> IO ()) -> IORef Int64 -> IO r)
     -> IO r
 withSink mfp f = withOutput mfp $ \to -> do
     iow <- newIORef 0
@@ -47,7 +48,7 @@ fromChannel c = go where
 -- | Batch lines to reduce FFI overhead to @deflate()@
 unlinesUtf8 :: Producer T.Text IO () -> ByteProducer
 unlinesUtf8 = go 0 mempty where
-    go :: Int -> B.Builder -> Producer T.Text IO () -> ByteProducer
+    go :: Int64 -> B.Builder -> Producer T.Text IO () -> ByteProducer
     go !n !b src
         | n >= batchLines = flush b >> go 0 mempty src
         | otherwise = lift (next src) >>= \case
@@ -56,7 +57,7 @@ unlinesUtf8 = go 0 mempty where
     flush b = PB.fromLazy (B.toLazyByteString b)
     -- About 3.5 KB, since lines average 55 bytes.
     -- Larger batches put more pressure on the GC.
-    batchLines = 64 :: Int
+    batchLines = 64 :: Int64
 
 withOutput :: Maybe FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withOutput mfp f = case mfp of

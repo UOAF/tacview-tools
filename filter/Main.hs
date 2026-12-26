@@ -2,17 +2,18 @@ module Main where
 
 import Control.Concurrent.Async
 import Control.Concurrent.STM
-import Control.Concurrent hiding (yield)
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split (Reader, Writer, consumeChannel, pipeline, writeChannel')
 import Control.Concurrent.TBCQueue
 import Control.Exception
 import Control.Monad
 import Data.IORef
+import Data.Int
 import Data.Ratio
 import Data.Tacview
 import Data.Tacview.CommandLine
 import Data.Tacview.Ignores as Ignores
+import Data.Tacview.Progress
 import Data.Tacview.Sink qualified as Tacview
 import Data.Tacview.Source
 import Data.Tacview.Ingest qualified as Tacview
@@ -75,9 +76,11 @@ runFilter Args{..} = do
         fl <- if noProgress
             then filterPipeline
             else do
-                let progressThread = progress mlen readProgress linesWritten
+                let describe = describeProgress linesWritten
+                    progressThread = progress describe mlen readProgress
+                        `onException` T.hPutStr stderr "\n\n"
                 fl <- either id absurd <$> race filterPipeline progressThread
-                printProgress mlen readProgress linesWritten Nothing -- Print 100%
+                finishProgress describe mlen readProgress -- Print 100%
                 pure fl
         (fl, , ) <$> readIORef readProgress.lines <*> readIORef linesWritten
 
@@ -96,66 +99,26 @@ runFilter Args{..} = do
         "/",
         T.show i,
         " total lines out/in (",
-        T.pack $ showFFloat (Just 2) (realToFrac $ o % max 1 i * 100) "% original size)"
+        T.pack $ showFFloat @Double (Just 2) (realToFrac $ o % max 1 i * 100) "% original size)"
         ]
     let perSec = fromIntegral i / toRational dt
-    T.hPutStrLn stderr $ T.show (round perSec :: Integer) <> " lines/second"
+    T.hPutStrLn stderr $ T.show @Int64 (round perSec) <> " lines/second"
 
 -- Need an easy channel combinator for this
 rewrites :: Channel c => Reader c ParsedLine -> Writer c ParsedLine -> IO ()
 rewrites src sink = consumeChannel src $ \p -> do
     atomically $ writeChannel' sink $ rewrite p
 
-progress :: Maybe SourceLength -> SourceProgress -> IORef Integer -> IO Void
-progress mlen i o = progress' mlen i o `onException` T.hPutStr stderr "\n\n"
-
-progress' :: Maybe SourceLength -> SourceProgress -> IORef Integer -> IO Void
-progress' mlen i o = do
-    T.hPutStr stderr "waiting for input..."
-    hFlush stderr
-    let waitForInput = do
-            -- Polling is bad but I'll take it instead of busting out STM just yet.
-            threadDelay 100000
-            i' <- readIORef i.lines
-            when (i' == 0) waitForInput
-    waitForInput
-    let go !n = do
-            printProgress mlen i o (Just n)
-            threadDelay 100000
-            go (n + 1)
-
-    go 0
-
-printProgress :: Maybe SourceLength -> SourceProgress -> IORef Integer -> Maybe Int -> IO ()
-printProgress mlen i o mn = do
-    i' <- readIORef i.lines
-    b <- readIORef i.bytes
+describeProgress :: IORef Int64 -> Describe
+describeProgress o i mdone = do
     o' <- readIORef o
-    let cc = T.pack clearFromCursorToLineBeginningCode
-        donePercent = case mlen of
-            Just (SourceLength len) -> ", " <> T.show (round $ b % max 1 len * 100) <> "% done"
-            Nothing -> ""
-        compressedPercent = T.show $ round $ (o' % max 1 i') * 100
-    T.hPutStr stderr $ mconcat [
-        cc,
-        "\r",
-        T.cons (spinny mn) " ",
+    pure $ mconcat [
         T.show o',
         "/",
-        T.show i',
+        T.show i,
         " lines out/in (",
-        compressedPercent,
+        T.show $ percent o' i,
         "% original size",
-        donePercent,
+        maybe "" (\d -> ", " <> T.show d <> "% done") mdone,
         ")"
         ]
-    hFlush stderr
-
-spinny :: Maybe Int -> Char
-spinny Nothing = ' '
-spinny (Just n) = case n `mod` 4 of
-    0 -> '|'
-    1 -> '/'
-    2 -> '-'
-    3 -> '\\'
-    _ -> undefined

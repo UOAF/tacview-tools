@@ -11,6 +11,7 @@ import Control.Exception
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.IORef
+import Data.Int
 import Data.List (isSuffixOf)
 import Data.Maybe
 import Data.Tacview (zipExt, txtExt)
@@ -25,7 +26,7 @@ import Pipes.ByteString qualified as PB
 import Pipes.Prelude qualified as P
 import System.IO
 
-newtype SourceLength = SourceLength { unLength :: Integer }
+newtype SourceLength = SourceLength Int64
 
 type ByteProducer = Producer BS.ByteString IO Ending
 
@@ -41,14 +42,14 @@ withTxt :: FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
 withTxt fp f = withBinaryFile fp ReadMode $ \h -> do
     -- A named pipe has no size.
     len <- try @IOException $ hFileSize h
-    f (Complete <$ PB.fromHandle h) $ either (const Nothing) (Just . SourceLength) len
+    f (Complete <$ PB.fromHandle h) $ either (const Nothing) (Just . SourceLength . fromIntegral) len
 
 withZip :: FilePath -> (ByteProducer -> Maybe SourceLength -> IO r) -> IO r
 withZip z f = withFirstFileEntry z $ \src len -> f src (SourceLength . fromIntegral <$> len)
 
 data SourceProgress = SourceProgress {
-    bytes:: IORef Integer,
-    lines :: IORef Integer
+    bytes:: IORef Int64,
+    lines :: IORef Int64
 }
 
 withSource :: Channel c

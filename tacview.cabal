@@ -20,7 +20,6 @@ common shared
                  -Wno-missing-role-annotations
                  -Wno-missing-safe-haskell-mode
                  -Wno-safe
-                 -Wno-type-defaults
                  -Wno-unsafe
                  -Wno-x-partial
                  -threaded
@@ -46,6 +45,7 @@ library
                      Data.Tacview.Ignores
                      Data.Tacview.Ingest
                      Data.Tacview.MinId
+                     Data.Tacview.Progress
                      Data.Tacview.Rewrite
                      Data.Tacview.Sink
                      Data.Tacview.Source
@@ -53,6 +53,7 @@ library
                      Data.Tacview.Zip
     hs-source-dirs: lib
     build-depends: base,
+                   ansi-terminal,
                    binary,
                    bytestring,
                    bytestring-trie,
@@ -118,7 +119,6 @@ executable tacview-stats
     main-is: Stats.hs
     build-depends: base,
                    tacview,
-                   ansi-terminal,
                    async,
                    containers,
                    clock,

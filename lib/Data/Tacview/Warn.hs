@@ -2,6 +2,7 @@ module Data.Tacview.Warn (warn, withLimitedWarn, withBadLines) where
 
 import Control.Monad
 import Data.IORef
+import Data.Int
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO.Utf8 qualified as T
@@ -18,7 +19,7 @@ warn msg = do
 -- A corrupt file can have thousands of the same problem.
 withLimitedWarn :: Text -> ((Text -> IO ()) -> IO a) -> IO a
 withLimitedWarn what f = do
-    count <- newIORef (0 :: Int)
+    count <- newIORef (0 :: Int64)
     res <- f $ \msg -> do
         n <- readIORef count
         writeIORef count $! n + 1
@@ -27,7 +28,7 @@ withLimitedWarn what f = do
     when (n > limit) . warn $ what <> T.show (n - limit) <> " more times"
     pure res
   where
-    limit = 10 :: Int
+    limit = 10 :: Int64
 
 -- | Provides an action that reports a line we can't use, given the reason and the line.
 withBadLines :: ((Text -> Text -> IO ()) -> IO a) -> IO a

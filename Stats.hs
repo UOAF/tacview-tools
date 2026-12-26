@@ -2,7 +2,6 @@
 module Main where
 
 import Control.Concurrent.Async
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.TBCQueue
@@ -10,15 +9,15 @@ import Control.Exception
 import Control.Monad
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HM
-import Data.IORef
+import Data.Int
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe
 import Data.Ord (Down(..))
-import Data.Ratio
 import Data.Tacview
 import Data.Tacview.CommandLine
+import Data.Tacview.Progress
 import Data.Tacview.Source qualified as Tacview
 import Data.Tacview.Warn
 import Data.Text (Text)
@@ -29,7 +28,6 @@ import GHC.Data.Word64Map qualified as WM
 import Numeric
 import Options.Applicative
 import System.Clock.Seconds
-import System.Console.ANSI
 import System.IO
 
 newtype Args = Args {
@@ -58,8 +56,8 @@ run Args{..} = do
     start <- getTime Monotonic
     stats <- Tacview.withSource zipInput $ \src mlen readProgress -> do
         let go = snd <$> pipeline (newTBCQueueIO 1024) src runStats
-        s <- either id absurd <$> race go (progress mlen readProgress)
-        printProgress mlen readProgress Nothing
+        s <- either id absurd <$> race go (progress describeProgress mlen readProgress)
+        finishProgress describeProgress mlen readProgress
         pure s
     end <- getTime Monotonic
     let dt = end - start
@@ -76,7 +74,7 @@ data DeltaStats = DeltaStats {
     minDelta :: Double,
     maxDelta :: Double,
     totalDelta :: Double, -- cumulative delta, divided by...
-    numDeltas :: Int -- ...to get the average
+    numDeltas :: Int64 -- ...to get the average
 }
 
 initStats :: Double -> DeltaStats
@@ -84,7 +82,7 @@ initStats dt = assert (dt >= 0) DeltaStats{..} where
     minDelta = dt
     maxDelta = dt
     totalDelta = dt
-    numDeltas = 1 :: Int
+    numDeltas = 1 :: Int64
 
 appendDelta :: Double -> DeltaStats -> DeltaStats
 appendDelta dt p = assert (dt >= 0) DeltaStats{..} where
@@ -107,15 +105,13 @@ showDeltaStats t s = mconcat [
     showHz 0 = "∞"
     showHz d = T.pack $ showFFloat (Just 3) (1 / d) ""
 
-printCounts :: HashMap Text Int -> IO ()
+printCounts :: HashMap Text Int64 -> IO ()
 printCounts cs = do
     let cs' = HM.toList cs
         total = sum $ fmap snd cs'
         scs = sortOn (Down . snd) cs'
     T.putStrLn $ "Counts (" <> T.show total <> " lines total):"
-    let percentage :: Int -> Int
-        percentage v = round $ fromIntegral v / (fromIntegral total :: Double) * 100
-        line (k, v) = T.show (percentage v) <> "% " <> k <> " (" <> T.show v <> " lines)"
+    let line (k, v) = T.show (percent v total) <> "% " <> k <> " (" <> T.show v <> " lines)"
     mapM_ T.putStrLn $ fmap line scs
 
 data ObjectState = ObjectState {
@@ -127,7 +123,7 @@ data StatState = StatState {
     currentTime :: Double,
     liveObjects :: TacIdMap ObjectState,
     deltaStats :: Map Text DeltaStats,
-    counts :: HashMap Text Int
+    counts :: HashMap Text Int64
 }
 
 startingState :: StatState
@@ -193,46 +189,10 @@ updateTypeStats (Just dt) objType prev = M.insertWith app objType first prev whe
     app _new = appendDelta dt
     first = initStats dt
 
-progress :: Maybe Tacview.SourceLength -> Tacview.SourceProgress -> IO Void
-progress mlen i = do
-    T.hPutStr stderr "waiting for input..."
-    hFlush stderr
-    let waitForInput = do
-            -- Polling is bad but I'll take it instead of busting out STM just yet.
-            threadDelay 100000
-            i' <- readIORef i.lines
-            when (i' == 0) waitForInput
-    waitForInput
-    let go !n = do
-            printProgress mlen i (Just n)
-            threadDelay 100000
-            go (n + 1)
-
-    go 0
-
-printProgress :: Maybe Tacview.SourceLength -> Tacview.SourceProgress -> Maybe Int -> IO ()
-printProgress mlen i mn = do
-    i' <- readIORef i.lines
-    b <- readIORef i.bytes
-    let cc = T.pack clearFromCursorToLineBeginningCode
-        donePercent = case mlen of
-            Just (Tacview.SourceLength len) -> " (" <> T.show (round $ b % max 1 len * 100) <> "% done)"
-            Nothing -> ""
-    T.hPutStr stderr $ mconcat [
-        cc,
-        "\r",
-        T.cons (spinny mn) " Read ",
-        T.show i',
-        " lines",
-        donePercent
-        ]
-    hFlush stderr
-
-spinny :: Maybe Int -> Char
-spinny Nothing = ' '
-spinny (Just n) = case n `mod` 4 of
-    0 -> '|'
-    1 -> '/'
-    2 -> '-'
-    3 -> '\\'
-    _ -> undefined
+describeProgress :: Describe
+describeProgress i mdone = pure $ mconcat [
+    "Read ",
+    T.show i,
+    " lines",
+    maybe "" (\d -> " (" <> T.show d <> "% done)") mdone
+    ]

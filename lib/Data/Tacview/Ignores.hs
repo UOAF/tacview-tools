@@ -8,6 +8,7 @@ import Control.Concurrent.Channel.Split (Reader, Writer, stateConsumeChannelBatc
 import Control.Concurrent.STM
 import GHC.Data.Word64Set qualified as WS
 import Data.HashMap.Strict qualified as HM
+import Data.Int
 import Data.Maybe
 import Data.Tacview
 import Data.Tacview.Annotate
@@ -33,7 +34,7 @@ data IgnoreFilterState = IgnoreFilterState {
     -- | What objects' (by ID) events are we currently ignoring?
     ifsEventsIgnored :: TacIdSet,
     -- | Track total lines dropped
-    ifsLinesDropped :: Int
+    ifsLinesDropped :: Int64
 }
 
 -- | The starting /ignore filter/ state.
@@ -54,7 +55,7 @@ startState = IgnoreFilterState{..} where
         "Name=AT-4" ]
     ifsIgnored = WS.empty
     ifsEventsIgnored = WS.empty
-    ifsLinesDropped = 0 :: Int
+    ifsLinesDropped = 0 :: Int64
 
 -- | Given a line and its object ID, update the list of things we're ignoring
 --   and the list of things whose events we're ignoring.
@@ -86,7 +87,7 @@ ignoreableEvent es fs = not (WS.null toIgnore) && all (`WS.member` toIgnore) (WS
 unlessMaybe :: Bool -> a -> Maybe a
 unlessMaybe b v = if b then Nothing else Just v
 
-newtype FilteredLines = FilteredLines Int
+newtype FilteredLines = FilteredLines Int64
 
 filterLines
     :: Channel c
