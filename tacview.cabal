@@ -64,7 +64,6 @@ library
                    pipes-binary,
                    pipes-bytestring,
                    stm,
-                   streaming-commons,
                    text,
                    transformers,
                    unordered-containers,

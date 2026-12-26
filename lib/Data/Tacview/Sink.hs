@@ -3,14 +3,10 @@ module Data.Tacview.Sink (withSink, withSinkZip) where
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
-import Control.Monad
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as B
-import Data.ByteString.Builder.Extra (smallChunkSize)
-import Data.Foldable
 import Data.IORef
 import Data.List (isSuffixOf)
-import Data.Streaming.ByteString.Builder (allNewBuffersStrategy, newByteStringBuilderRecv)
 import Data.Tacview (ParsedLine, showLine, zipExt, txtExt)
 import Data.Tacview.Zip (writeZip)
 import Data.Text qualified as T
@@ -48,20 +44,19 @@ fromChannel c = go where
         Nothing -> pure ()
         Just a -> yield a >> go
 
--- | Encodes directly into the output buffer.
---
--- Returns a 'Producer' instead of a 'Pipe' because the latter can't see the end of its input.
+-- | Batch lines to reduce FFI overhead to @deflate()@
 unlinesUtf8 :: Producer T.Text IO () -> ByteProducer
-unlinesUtf8 src = do
-    (recv, finish) <- lift $ newByteStringBuilderRecv (allNewBuffersStrategy smallChunkSize)
-    for src $ \t -> do
-        popper <- lift . recv $ T.encodeUtf8Builder t <> B.char7 '\n'
-        -- The popper gives an empty string when it needs more input.
-        let pop = do
-                b <- lift popper
-                unless (BS.null b) $ yield b >> pop
-        pop
-    lift finish >>= traverse_ yield
+unlinesUtf8 = go 0 mempty where
+    go :: Int -> B.Builder -> Producer T.Text IO () -> ByteProducer
+    go !n !b src
+        | n >= batchLines = flush b >> go 0 mempty src
+        | otherwise = lift (next src) >>= \case
+            Left () -> flush b
+            Right (t, more) -> go (n + 1) (b <> T.encodeUtf8Builder t <> B.char7 '\n') more
+    flush b = PB.fromLazy (B.toLazyByteString b)
+    -- About 3.5 KB, since lines average 55 bytes.
+    -- Larger batches put more pressure on the GC.
+    batchLines = 64 :: Int
 
 withOutput :: Maybe FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withOutput mfp f = case mfp of
