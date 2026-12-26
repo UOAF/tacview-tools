@@ -145,18 +145,19 @@ withFileStream tacOut f = do
     pure res
 
 run :: Args -> IO ()
-run Args{..} = withServerState zipOutput $ \ss -> do
-    Tacview.withIngest shouldMinify zipInput $ \src _ _ -> do
-        let piped = pipeline (newTBCQueueIO 1024) src (feed ss)
-        case port of
-            Just p -> do
-                -- This would be a shoe-in for race_,
-                -- except the network library still isn't tied up to WinIO,
-                -- so we block indefinitely and uncancellably (that's a word, right?)
-                -- in accept().
-                async (server ss serverName p) >>= link
-                void piped
-            Nothing -> void piped
+run Args{..} =
+    Tacview.withIngest shouldMinify zipInput $ \src _ _ ->
+    withServerState zipOutput $ \ss -> do
+    let piped = pipeline (newTBCQueueIO 1024) src (feed ss)
+    case port of
+        Just p -> do
+            -- This would be a shoe-in for race_,
+            -- except the network library still isn't tied up to WinIO,
+            -- so we block indefinitely and uncancellably (that's a word, right?)
+            -- in accept().
+            async (server ss serverName p) >>= link
+            void piped
+        Nothing -> void piped
 
     -- It's time to go.
     -- Close all clients and make sure not to not wait for anyone new.
