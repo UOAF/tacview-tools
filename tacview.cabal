@@ -49,6 +49,7 @@ library
                      Data.Tacview.Rewrite
                      Data.Tacview.Sink
                      Data.Tacview.Source
+                     Data.Tacview.Warn
                      Data.Tacview.Zip
     hs-source-dirs: lib
     build-depends: base,

@@ -9,6 +9,7 @@ import Data.Fixed
 import Data.Tacview (parseTime)
 import Data.Tacview.CommandLine
 import Data.Tacview.Source qualified as Tacview
+import Data.Tacview.Warn
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO.Utf8 qualified as T
@@ -42,13 +43,14 @@ run Args{..} = Tacview.withSource zipInput $ \src _ _ ->
     void $ pipeline (newTBCQueueIO 1024) src delay
 
 delay :: Channel c => Reader c Text -> IO ()
-delay source = void $ stateConsumeChannel source Nothing $ \ !mdelta l -> do
-    nd <- if T.isPrefixOf "#" l
-        then do
+delay source = withBadLines $ \bad -> void $ stateConsumeChannel source Nothing $ \ !mdelta l ->
+    if T.isPrefixOf "#" l
+        then case parseTime l of
+          Left why -> mdelta <$ bad why l
+          Right t -> do
             hFlush stdout
-            let t = parseTime l :: Double
             now <- getTime Monotonic
-            case mdelta of
+            nd <- case mdelta of
                 -- If we don't have it yet,
                 -- get the difference between now and the first timestamp.
                 Nothing -> pure . Just $ realToFrac now - t
@@ -58,9 +60,8 @@ delay source = void $ stateConsumeChannel source Nothing $ \ !mdelta l -> do
                     let sleepFor = (t + d) - realToFrac now :: Double
                     threadDelay . d2micro $ sleepFor
                     pure mdelta
-        else pure mdelta
-    T.putStrLn l
-    pure nd
+            nd <$ T.putStrLn l
+        else mdelta <$ T.putStrLn l
 
 d2micro :: Double -> Int
 d2micro d = fromIntegral m where

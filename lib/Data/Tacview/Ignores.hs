@@ -11,6 +11,7 @@ import Data.HashMap.Strict qualified as HM
 import Data.Maybe
 import Data.Tacview
 import Data.Tacview.Annotate
+import Data.Tacview.Warn
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector (Vector)
@@ -92,14 +93,17 @@ filterLines
     => Reader c Text
     -> Writer c ParsedLine
     -> IO FilteredLines
-filterLines source sink = whileIO "while parsing and filtering lines" $ do
+filterLines source sink = whileIO "while parsing and filtering lines" . withBadLines $ \bad -> do
     -- The source reads lines much faster than we parse them, so its queue is usually full.
     -- Reading one line at a time would wake the source for every line.
     -- Draining the queue wakes it once per batch.
     endState <- stateConsumeChannelBatches' source startState $ \ !fs l ->
-        whileIO ("on line `" <> T.unpack l <> "`)") $ do
-            let p = parseLine l
-                (filtered, nextState) = go p
+        whileIO ("on line `" <> T.unpack l <> "`)") $ case parseLine l of
+          Left why -> do
+            bad why l
+            pure fs { ifsLinesDropped = fs.ifsLinesDropped + 1 }
+          Right p -> do
+            let (filtered, nextState) = go p
                 -- Property lines will update our ignore lists,
                 -- then get filtered on the _updated_ version of those, fs'
                 go (PropLine pid rawProps) = (p', fs') where

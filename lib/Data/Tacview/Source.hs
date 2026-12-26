@@ -9,16 +9,17 @@ import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
 import Control.Exception
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef
 import Data.List (isSuffixOf)
 import Data.Maybe
 import Data.Tacview (zipExt, txtExt)
 import Data.Tacview.Annotate
+import Data.Tacview.Warn
 import Data.Tacview.Zip (Ending(..), withFirstFileEntry)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
-import Data.Text.IO.Utf8 qualified as T
 import Pipes
 import Pipes.ByteString qualified as PB
 import Pipes.Prelude qualified as P
@@ -63,23 +64,22 @@ withSource mfp f = withBytes mfp $ \src len -> do
             atomicModifyIORef' prog.lines $ \p -> (p + 1, ())
         name = fromMaybe "stdin" mfp
         run c = whileIO ("while reading " <> name) $ do
-            ending <- runEffect $ for (decodeLines $ src >-> P.chain countBytes) (lift . go c)
+            ending <- withBadLines $ \bad ->
+                runEffect $ for (decodeLines bad $ src >-> P.chain countBytes) (lift . go c)
             case ending of
                 Complete -> pure ()
-                Truncated -> warn "is truncated! Using what's there."
-                Corrupt -> warn "is corrupt! Some data may be wrong."
-        warn msg = do
-            -- Add new lines since we might have printed progress on the current one.
-            T.hPutStr stderr $ "\nwarning: " <> T.pack name <> " " <> msg <> "\n"
-            hFlush stderr
+                Truncated -> warn $ T.pack name <> " is truncated! Using what's there."
+                Corrupt -> warn $ T.pack name <> " is corrupt! Some data may be wrong."
     f run len prog
 
 -- | Splits UTF-8 bytes into lines.
 --
 -- This takes a 'Producer' instead of being a 'Pipe' because a 'Pipe' can't see the end of its input,
 -- and we must emit a last line that has no newline.
-decodeLines :: ByteProducer -> Producer Text IO Ending
-decodeLines = loop BS.empty where
+--
+-- Calls the given action with each line that isn't UTF-8, and skips it.
+decodeLines :: (Text -> Text -> IO ()) -> ByteProducer -> Producer Text IO Ending
+decodeLines bad = loop BS.empty where
     loop partial src = lift (next src) >>= \case
         -- The last line was cut somewhere, and half a line can fail to parse, or parse as a wrong value.
         Left Truncated -> pure Truncated
@@ -89,7 +89,14 @@ decodeLines = loop BS.empty where
             let (complete, partial') = splitAfterLastLine $ partial <> b
             emit complete
             loop partial' rest
-    emit b = either (lift . throwIO) (each . joinEscaped . T.lines) $ T.decodeUtf8' b
+    emit b = do
+        ls <- case T.decodeUtf8' b of
+            Right t -> pure $ T.lines t
+            Left _ -> lift $ catMaybes <$> mapM decodeLine (BC.lines b)
+        each $ joinEscaped ls
+    decodeLine l = case T.decodeUtf8' l of
+        Right t -> pure $ Just t
+        Left _ -> Nothing <$ bad "not UTF-8" (T.decodeUtf8Lenient l)
 
 -- | Split after the last line break that isn't escaped.
 splitAfterLastLine :: BS.ByteString -> (BS.ByteString, BS.ByteString)

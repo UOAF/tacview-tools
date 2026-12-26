@@ -3,8 +3,8 @@
 module Data.Tacview where
 
 import Control.Monad
+import Data.Bifunctor
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.Functor.Identity
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HM
 import Data.List (sortBy)
@@ -20,7 +20,6 @@ import Data.Vector.Strict qualified as V
 import GHC.Data.Word64Map.Strict (Word64Map)
 import GHC.Data.Word64Set (Word64Set)
 import GHC.Data.Word64Set qualified as S
-import GHC.Stack
 import Numeric
 
 zipExt :: String
@@ -37,16 +36,12 @@ type TacIdMap a = Word64Map a
 type TacIdSet = Word64Set
 
 -- | Pull the (#) off the front of the line and parse the rest as a double.
-parseTime :: HasCallStack => Text -> Double
-parseTime t = case T.rational (T.tail t) of
-    Left e -> error (T.unpack t <> ": " <> e)
-    Right (v, _) -> v
+parseTime :: Text -> Either Text Double
+parseTime t = bimap (\e -> "bad time: " <> T.pack e) fst $ T.rational (T.tail t)
 
 -- | Parse a hex value from the start of the given string.
-parseId :: HasCallStack => Text -> TacId
-parseId t = case T.hexadecimal t of
-    Left e -> error (T.unpack t <> ": " <> e)
-    Right (v, _) -> v
+parseId :: Text -> Either Text TacId
+parseId t = bimap (\e -> "bad ID " <> T.show t <> ": " <> T.pack e) fst $ T.hexadecimal t
 
 -- | Parse a hex value from the start of the given string,
 --   or return `Nothing` if it's not a hex value.
@@ -85,27 +80,31 @@ showLine (EventLine t is p) = mconcat [
     ]
 showLine (OtherLine l) = l
 
-parseLine :: HasCallStack => Text -> ParsedLine
+-- | Parses a line, or gives the reason that we can't.
+parseLine :: Text -> Either Text ParsedLine
 parseLine = parseLine' . fixupNames
 
-parseLine' :: HasCallStack => Text -> ParsedLine
+parseLine' :: Text -> Either Text ParsedLine
 parseLine' l
-    | T.isPrefixOf "#" l = TimeLine $ parseTime l
-    | T.isPrefixOf "0,Event=" l = runIdentity $ do
+    | T.isPrefixOf "#" l = TimeLine <$> parseTime l
+    | T.isPrefixOf "0,Event=" l = do
         let rest = T.drop (T.length "0,Event=") l
             toks = T.splitOn "|" rest
             eventType = head toks
-        when (eventType == "Timeout") $ error "Timeout events are unsupported"
+        when (eventType == "Timeout") $ Left "Timeout events are unsupported"
         let tms = (\t -> (t, maybeId t)) <$> tail toks
             (ids, nonIds) = span (isJust . snd) tms
-        when (any (isJust . snd) nonIds) $ error $ "Strange event: " <> T.unpack l
+        when (any (isJust . snd) nonIds) $ Left "strange event"
         let post = T.intercalate "|" $ fmap fst nonIds
-        pure $ EventLine eventType (S.fromList $ mapMaybe snd ids) post
-    | T.isPrefixOf "-" l = RemLine $ parseId (T.tail l)
-    | T.isPrefixOf "0," l = OtherLine l -- Don't try to parse global config.
+            idSet = S.fromList $ mapMaybe snd ids
+        -- The filter and server depend on this.
+        when (eventType == "LeftArea" && S.size idSet /= 1) $ Left "LeftArea event without exactly one object"
+        pure $ EventLine eventType idSet post
+    | T.isPrefixOf "-" l = RemLine <$> parseId (T.tail l)
+    | T.isPrefixOf "0," l = Right $ OtherLine l -- Don't try to parse global config.
     | otherwise = case maybeId l of
-        Just i -> PropLine i (lineProperties l)
-        Nothing -> OtherLine l
+        Just i -> PropLine i <$> lineProperties l
+        Nothing -> Right $ OtherLine l
 
 -- | BMS currently doesn't escape names with commas. Fish them out and do that ourselves.
 --
@@ -180,18 +179,18 @@ shaveZeroes t = case T.uncons t of
 -- | Each property is <name>=<value>
 --
 -- This runs for every property of every line, so it's strict to avoid building thunks.
-parseProperty :: HasCallStack => Text -> (Text, Property)
+parseProperty :: Text -> Either Text (Text, Property)
 parseProperty pl = case T.break (== '=') pl of
     (k, vWithEq) -> case T.uncons vWithEq of
-        Nothing -> error $ "Property without '=': " <> T.unpack pl
+        Nothing -> Left $ "property without '=': " <> T.show pl
         Just (_, v) -> let
+            ok !p = Right (k, p)
             -- We do a little special casing, eh?
-            !p = if
-                | k == "T" ->  Position . V.fromList $ shaveZeroes <$> T.split (== '|') v
-                | k == "FocusedTarget" -> Referencing $ parseId v
-                | "LockedTarget" `T.isPrefixOf` k -> Referencing $ parseId v
-                | otherwise -> Property $ shaveZeroes v
-            in (k, p)
+            in if
+                | k == "T" -> ok . Position . V.fromList $ shaveZeroes <$> T.split (== '|') v
+                | k == "FocusedTarget" -> ok . Referencing =<< parseId v
+                | "LockedTarget" `T.isPrefixOf` k -> ok . Referencing =<< parseId v
+                | otherwise -> ok . Property $ shaveZeroes v
 
 type Properties = HashMap Text Property
 
@@ -207,8 +206,8 @@ showProperties ps = -- Finagling - get T= first
 
 -- | Properties are comma-separated, with the first one being the `TacId`
 -- (which we've already parsed)
-lineProperties :: HasCallStack => Text -> Properties
-lineProperties t = HM.fromList $ fmap parseProperty (tail $ splitOnUnescapedCommas t)
+lineProperties :: Text -> Either Text Properties
+lineProperties t = HM.fromList <$> traverse parseProperty (tail $ splitOnUnescapedCommas t)
 
 splitOnUnescapedCommas :: Text -> [Text]
 splitOnUnescapedCommas t

@@ -20,6 +20,7 @@ import Data.Ratio
 import Data.Tacview
 import Data.Tacview.CommandLine
 import Data.Tacview.Source qualified as Tacview
+import Data.Tacview.Warn
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO.Utf8 qualified as T
@@ -133,10 +134,21 @@ startingState :: StatState
 startingState = StatState 0.0 mempty mempty mempty
 
 runStats :: Channel c => Reader c Text -> IO StatState
-runStats lc = stateConsumeChannel lc startingState $ \ !s l -> pure (update s l)
+runStats lc =
+    withBadLines $ \bad ->
+    withLimitedWarn "time went backwards " $ \backwards ->
+    stateConsumeChannel lc startingState $ \ !s l -> case parseLine l of
+        Left why -> s <$ bad why l
+        Right p -> do
+            case p of
+                -- Don't skip these: the bad time could be an earlier one that was too large.
+                TimeLine t | t < s.currentTime -> backwards $
+                    "from " <> T.show s.currentTime <> " to " <> T.show t
+                _ -> pure ()
+            pure $ update s p
 
-update :: StatState -> Text -> StatState
-update s l = case parseLine l of
+update :: StatState -> ParsedLine -> StatState
+update s p = case p of
     TimeLine t -> s {currentTime = t}
     PropLine tid props -> newState where
         prev = s.liveObjects WM.!? tid
@@ -168,9 +180,9 @@ updateObjectState now props (Just prev) = ObjectState{..} where
     lastSeen = now
     tacType = prev.tacType <|> (unprop <$> props HM.!? "Type")
 
--- A delta time iff this object is already alive
+-- A delta time iff this object is already alive (and time didn't go backwards since)
 objectDelta :: Maybe ObjectState -> Double -> Maybe Double
-objectDelta prev now = fmap (\o -> now - o.lastSeen) prev
+objectDelta prev now = mfilter (>= 0) $ fmap (\o -> now - o.lastSeen) prev
 
 typeOf :: ObjectState -> Text
 typeOf os = fromMaybe "Unknown" os.tacType
