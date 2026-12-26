@@ -38,7 +38,7 @@ parseArgs :: Parser Args
 parseArgs = Args <$> parseZipIn where
     parseZipIn :: Parser (Maybe FilePath)
     parseZipIn = optional . strArgument $ mconcat [
-        help "ACMI to replay. Otherwise reads from stdin and writes to stdout",
+        help "ACMI to examine. Otherwise reads from stdin",
         metavar "recording.zip.acmi"
         ]
 
@@ -49,7 +49,7 @@ main = do
     hSetBuffering stdout $ BlockBuffering Nothing
     hSetBuffering stderr $ BlockBuffering Nothing
 
-    runMain "Replays ACMI files at the rate they were recorded" parseArgs run
+    runMain "Prints update rates and line counts for each type of object in an ACMI file" parseArgs run
 
 run :: Args -> IO ()
 run Args{..} = do
