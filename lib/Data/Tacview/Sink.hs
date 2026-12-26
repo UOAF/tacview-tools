@@ -1,8 +1,5 @@
 module Data.Tacview.Sink (withSink, withSinkZip) where
 
-import Codec.Archive.Zip
-import Codec.Archive.Zip.Internal qualified as ZI
-import Conduit qualified as C
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
 import Control.Concurrent.STM
@@ -13,9 +10,9 @@ import Data.ByteString.Builder.Extra (smallChunkSize)
 import Data.Foldable
 import Data.IORef
 import Data.List (isSuffixOf)
-import Data.Map.Strict qualified as M
 import Data.Streaming.ByteString.Builder (allNewBuffersStrategy, newByteStringBuilderRecv)
 import Data.Tacview (ParsedLine, showLine, zipExt, txtExt)
+import Data.Tacview.Zip (writeZip)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Pipes
@@ -85,20 +82,3 @@ withTxt fp f = withBinaryFile fp WriteMode $ \h ->
 
 withZip :: FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withZip fp f = withBinaryFile fp WriteMode $ \h -> f $ writeZip h
-
-writeZip :: Handle -> ByteProducer -> IO ()
-writeZip h src = do
-    sel <- mkEntrySelector "acmi.txt"
-    let eaCompression = M.singleton sel Deflate
-        eaEntryComment = M.empty
-        eaDeleteComment = M.empty
-        eaModTime = M.empty
-        eaExtraField = M.empty
-        eaDeleteField = M.empty
-        eaExtFileAttr = M.empty
-        ea = ZI.EditingActions{..}
-        -- The zip library only takes a conduit.
-        srcC = runEffect $ for (hoist liftIO src) (lift . C.yield)
-    des <- ZI.sinkEntry h sel ZI.GenericOrigin srcC ea
-    let cdmap = M.singleton sel des
-    ZI.writeCD h (Just "Generated with tacview-filter") cdmap

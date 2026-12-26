@@ -6,9 +6,11 @@ import Control.Exception (throwIO)
 import Control.Monad
 import Control.Monad.Trans.State.Strict
 import Data.Binary.Get
+import Data.Binary.Put
 import Data.Bits
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
 import Data.Digest.CRC32 (crc32Update)
 import Data.Word
 import GHC.IO.Exception
@@ -230,7 +232,7 @@ inflate = go (decompressIO rawFormat defaultDecompressParams)
                     Right (buf, pNext)
                         -- As a matter of course, Pipes.ByteString.fromHandle
                         -- isn't going to give us empty buffers until we hit EOF,
-                        -- but `pipes` treats this as a normal occurance. Keep movin'.
+                        -- but `pipes` treats this as a normal occurrence. Keep movin'.
                         | BS.null buf -> go zdec pNext
                         | otherwise -> do
                             s <- lift $ feed buf
@@ -262,3 +264,263 @@ withFirstFileEntry z act = withBinaryFile z ReadMode $ \h -> do
 
 zipError :: FilePath -> Handle -> String -> IO a
 zipError fp h e = ioError $ IOError (Just h) ProtocolError "" e Nothing (Just fp)
+
+-- | Passes bytes through, and returns their count.
+withLength :: Producer ByteString IO r -> Producer ByteString IO (Word64, r)
+withLength = go 0 where
+    go !n p = lift (next p) >>= \case
+        Left r -> pure (n, r)
+        Right (buf, pNext) -> yield buf >> go (n + fromIntegral (BS.length buf)) pNext
+
+deflate :: Producer ByteString IO r -> Producer ByteString IO r
+deflate = go (compressIO rawFormat params)
+    where
+        -- Level 7 takes about 15% more time than the default (6).
+        -- Levels 8 and 9 take twice the time, with diminishing returns.
+        params = defaultCompressParams { compressLevel = compressionLevel 7 }
+        go zenc p = case zenc of
+            CompressInputRequired feed -> lift (next p) >>= \case
+                Left r -> do
+                    s <- lift $ feed BS.empty
+                    go s (pure r)
+                Right (buf, pNext)
+                    -- Same as above -
+                    -- as a matter of course, we won't provide empty buffers,
+                    -- but `pipes` treats this as a normal occurrence. Keep movin'.
+                    | BS.null buf -> go zenc pNext
+                    | otherwise -> do
+                        s <- lift $ feed buf
+                        go s pNext
+            CompressOutputAvailable out getNext -> do
+                yield out
+                s <- lift getNext
+                go s p
+            CompressStreamEnd -> p
+
+entryName :: ByteString
+entryName = "acmi.txt"
+
+archiveComment :: ByteString
+archiveComment = "Generated with tacview-filter"
+
+-- | The value of a 32-bit field when the real value is in a Zip64 record.
+--
+-- @
+--      4.4.1.4  If one of the fields in the end of central directory
+--      record is too small to hold required data, the field SHOULD be
+--      set to -1 (0xFFFF or 0xFFFFFFFF) and the ZIP64 format record
+--      SHOULD be created.
+-- @
+inZip64 :: Word64
+inZip64 = 0xFFFFFFFF
+
+-- | Fields that the local header and the central directory share.
+putCommon :: Word32 -> Put
+putCommon ecrc = do
+    -- version needed to extract       2 bytes
+    putWord16le 45 -- 4.5 - File uses ZIP64 format extensions
+    -- general purpose bit flag        2 bytes
+    putWord16le 0
+    -- compression method              2 bytes
+    putWord16le 8 -- Deflated
+    -- last mod file time              2 bytes
+    -- last mod file date              2 bytes
+    -- 1980-01-01 00:00:00, the first valid ZIP date.
+    putWord16le 0x0000
+    putWord16le 0x0021
+    -- crc-32                          4 bytes
+    putWord32le ecrc
+
+-- | A local file header, given the entry's CRC-32, uncompressed size, and compressed size.
+--
+-- We write this before we know the sizes, then write it again once we do.
+-- Always use the Zip64 field, so that the length stays the same.
+localHeader :: Word32 -> Word64 -> Word64 -> Put
+localHeader ecrc usize csize = do
+    -- local file header signature     4 bytes  (0x04034b50)
+    putWord32le 0x04034b50 -- 'PK34'
+    -- version needed to extract, through crc-32
+    putCommon ecrc
+    -- compressed size                 4 bytes
+    putWord32le $ fromIntegral inZip64
+    -- uncompressed size               4 bytes
+    putWord32le $ fromIntegral inZip64
+    -- file name length                2 bytes
+    putWord16le . fromIntegral $ BS.length entryName
+    -- extra field length              2 bytes
+    putWord16le 20
+    -- file name (variable size)
+    putByteString entryName
+    -- extra field (variable size)
+    -- This is the Zip64 field. See 4.5.3, above.
+    -- 0x0001     2 bytes    Tag for this "extra" block type
+    putWord16le 0x0001
+    -- Size       2 bytes    Size of this "extra" block
+    putWord16le 16
+    -- Original
+    -- Size       8 bytes    Original uncompressed file size
+    putWord64le usize
+    -- Compressed
+    -- Size       8 bytes    Size of compressed data
+    putWord64le csize
+
+-- | Everything after the entry's data, given its CRC-32, uncompressed size, and compressed size.
+--
+-- @
+--   4.3.6 Overall .ZIP file format:
+--
+--      [...]
+--      [central directory header 1]
+--      .
+--      .
+--      .
+--      [central directory header n]
+--      [zip64 end of central directory record]
+--      [zip64 end of central directory locator]
+--      [end of central directory record]
+-- @
+centralDirectory :: Word32 -> Word64 -> Word64 -> Put
+centralDirectory ecrc usize csize = do
+    putLazyByteString entry
+    when (offset >= inZip64) $ do
+        -- 4.3.14  Zip64 end of central directory record
+
+        -- zip64 end of central dir
+        -- signature                       4 bytes  (0x06064b50)
+        putWord32le 0x06064b50
+        -- size of zip64 end of central
+        -- directory record                8 bytes
+        -- "SHOULD be the size of the remaining record and SHOULD NOT include the leading 12 bytes."
+        putWord64le 44
+        -- version made by                 2 bytes
+        putWord16le madeBy
+        -- version needed to extract       2 bytes
+        putWord16le 45
+        -- number of this disk             4 bytes
+        putWord32le 0
+        -- number of the disk with the
+        -- start of the central directory  4 bytes
+        putWord32le 0
+        -- total number of entries in the
+        -- central directory on this disk  8 bytes
+        putWord64le 1
+        -- total number of entries in the
+        -- central directory               8 bytes
+        putWord64le 1
+        -- size of the central directory   8 bytes
+        putWord64le entrySize
+        -- offset of start of central
+        -- directory with respect to
+        -- the starting disk number        8 bytes
+        putWord64le offset
+        -- zip64 extensible data sector    (variable size)
+
+        -- 4.3.15 Zip64 end of central directory locator
+
+        -- zip64 end of central dir locator
+        -- signature                       4 bytes  (0x07064b50)
+        putWord32le 0x07064b50
+        -- number of the disk with the
+        -- start of the zip64 end of
+        -- central directory               4 bytes
+        putWord32le 0
+        -- relative offset of the zip64
+        -- end of central directory record 8 bytes
+        putWord64le $ offset + entrySize
+        -- total number of disks           4 bytes
+        putWord32le 1
+    -- 4.3.16  End of central directory record:
+
+    -- end of central dir signature    4 bytes  (0x06054b50)
+    putWord32le 0x06054b50 -- 'PK56'
+    -- number of this disk             2 bytes
+    putWord16le 0
+    -- number of the disk with the
+    -- start of the central directory  2 bytes
+    putWord16le 0
+    -- total number of entries in the
+    -- central directory on this disk  2 bytes
+    putWord16le 1
+    -- total number of entries in
+    -- the central directory           2 bytes
+    putWord16le 1
+    -- size of the central directory   4 bytes
+    putWord32le $ fromIntegral entrySize
+    -- offset of start of central
+    -- directory with respect to
+    -- the starting disk number        4 bytes
+    putWord32le $ clamp offset
+    -- .ZIP file comment length        2 bytes
+    putWord16le . fromIntegral $ BS.length archiveComment
+    -- .ZIP file comment       (variable size)
+    putByteString archiveComment
+    where
+        clamp :: Word64 -> Word32
+        clamp = fromIntegral . min inZip64
+        -- 4.4.2.1 The upper byte indicates the compatibility of the file
+        -- attribute information. (3 - UNIX)
+        -- 4.4.2.3 The lower byte indicates the ZIP specification version
+        -- (the version of this document) supported by the software
+        -- used to encode the file. (45 - version 4.5)
+        madeBy = 0x032d :: Word16
+        offset = fromIntegral (BL.length . runPut $ localHeader ecrc usize csize) + csize
+        entrySize = fromIntegral $ BL.length entry
+        -- Unlike the local header, this must only have the sizes that don't fit in 32 bits.
+        -- See 4.5.3, above.
+        big = filter (>= inZip64) [usize, csize]
+        extra = runPut . unless (null big) $ do
+            -- 0x0001     2 bytes    Tag for this "extra" block type
+            putWord16le 0x0001
+            -- Size       2 bytes    Size of this "extra" block
+            putWord16le . fromIntegral $ 8 * length big
+            -- Original
+            -- Size       8 bytes    Original uncompressed file size
+            -- Compressed
+            -- Size       8 bytes    Size of compressed data
+            mapM_ putWord64le big
+        -- 4.3.12  Central directory structure:
+        entry = runPut $ do
+            -- central file header signature   4 bytes  (0x02014b50)
+            putWord32le 0x02014b50 -- 'PK12'
+            -- version made by                 2 bytes
+            putWord16le madeBy
+            -- version needed to extract, through crc-32
+            putCommon ecrc
+            -- compressed size                 4 bytes
+            putWord32le $ clamp csize
+            -- uncompressed size               4 bytes
+            putWord32le $ clamp usize
+            -- file name length                2 bytes
+            putWord16le . fromIntegral $ BS.length entryName
+            -- extra field length              2 bytes
+            putWord16le . fromIntegral $ BL.length extra
+            -- file comment length             2 bytes
+            putWord16le 0
+            -- disk number start               2 bytes
+            putWord16le 0
+            -- internal file attributes        2 bytes
+            putWord16le 0
+            -- external file attributes        4 bytes
+            putWord32le $ 0o100600 `shiftL` 16 -- A regular file, rw-------
+            -- relative offset of local header 4 bytes
+            putWord32le 0
+            -- file name (variable size)
+            putByteString entryName
+            -- extra field (variable size)
+            putLazyByteString extra
+            -- file comment (variable size)
+
+-- | Writes a ZIP archive with a single entry. The handle must be seekable, and at the start of its file.
+writeZip :: Handle -> Producer ByteString IO () -> IO ()
+writeZip h src = do
+    seekable <- hIsSeekable h
+    let noseek = "ZIP output must be seekable - are we writing to a pipe?" :: String
+    unless seekable . ioError $
+        IOError (Just h) IllegalOperation "writeZip" noseek Nothing Nothing
+    emit $ localHeader 0 0 0
+    (csize, (usize, (ecrc, ()))) <- runEffect $
+        withLength (deflate . withLength $ withCrc src) >-> PByte.toHandle h
+    emit $ centralDirectory ecrc usize csize
+    hSeek h AbsoluteSeek 0
+    emit $ localHeader ecrc usize csize
+    where emit = BL.hPut h . runPut

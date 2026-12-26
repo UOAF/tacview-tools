@@ -56,8 +56,6 @@ library
                    binary,
                    bytestring,
                    bytestring-trie,
-                   conduit,
-                   containers,
                    digest,
                    ghc,
                    hoare,
@@ -71,7 +69,6 @@ library
                    transformers,
                    unordered-containers,
                    vector,
-                   zip,
                    zlib
 
 executable tacview-filter
