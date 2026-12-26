@@ -96,7 +96,7 @@ runFilter Args{..} = do
         "/",
         T.show i,
         " total lines out/in (",
-        T.pack $ showFFloat (Just 2) (realToFrac $ o % i * 100) "% original size)"
+        T.pack $ showFFloat (Just 2) (realToFrac $ o % max 1 i * 100) "% original size)"
         ]
     let perSec = fromIntegral i / toRational dt
     T.hPutStrLn stderr $ T.show (round perSec :: Integer) <> " lines/second"
@@ -133,7 +133,7 @@ printProgress mlen i o mn = do
     o' <- readIORef o
     let cc = T.pack clearFromCursorToLineBeginningCode
         donePercent = case mlen of
-            Just (SourceLength len) -> ", " <> T.show (round $ b % len * 100) <> "% done"
+            Just (SourceLength len) -> ", " <> T.show (round $ b % max 1 len * 100) <> "% done"
             Nothing -> ""
         compressedPercent = T.show $ round $ (o' % max 1 i') * 100
     T.hPutStr stderr $ mconcat [

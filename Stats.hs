@@ -204,7 +204,7 @@ printProgress mlen i mn = do
     b <- readIORef i.bytes
     let cc = T.pack clearFromCursorToLineBeginningCode
         donePercent = case mlen of
-            Just (Tacview.SourceLength len) -> " (" <> T.show (round $ b % len * 100) <> "% done)"
+            Just (Tacview.SourceLength len) -> " (" <> T.show (round $ b % max 1 len * 100) <> "% done)"
             Nothing -> ""
     T.hPutStr stderr $ mconcat [
         cc,
