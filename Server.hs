@@ -4,7 +4,6 @@ import Control.Concurrent
 import Control.Concurrent.Async
 import Control.Concurrent.Channel (Channel)
 import Control.Concurrent.Channel.Split
-import Control.Concurrent.Channel.Try qualified as Channel
 import Control.Concurrent.STM
 import Control.Concurrent.TBCQueue
 import Control.Exception
@@ -12,7 +11,6 @@ import Control.Monad
 import Data.ByteString qualified as BS
 import Data.Function (fix)
 import Data.IORef
-import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe
@@ -98,7 +96,8 @@ data ServerState = ServerState {
     fileStream :: Maybe (TBCQWriter Text),
     -- | Connected clients, represented as a map of channels to write to,
     --   addressed by the client address (mostly so they can easily deregister themselves)
-    clients :: TVar (Map SockAddr (TBCQWriter Text)),
+    --   Each value is a whole batch of lines, so a client gets all of a batch or is dropped.
+    clients :: TVar (Map SockAddr (TBCQWriter [Text])),
     -- | Hack: Since accept() insn't cancellable yet,
     --         we want a way to wait for /new/ workers after we start to quit.
     closing :: TVar Bool,
@@ -190,31 +189,25 @@ slog :: String -> IO ()
 slog s = withMVar stderrLock . const $ do
     hPutStrLn stderr s
 
--- | Write out to each client.
---
--- TODO: Use Channel.try and drop guys who can't keep up.
+-- | Write out to each client, dropping those that can't keep up.
 writeToClients :: ServerState -> [ParsedLine] -> IO ()
-writeToClients ss pl = do
+writeToClients ss pl = unless (null pl) $ do
     let ts = showLine . rewrite <$> pl
     -- This might start to fail if the output file stream dies.
-    forM_ ss.fileStream $ \fs -> mapM_ (atomically . writeChannel fs) ts
+    forM_ ss.fileStream $ \fs -> mapM_ (evalWriteChannel fs) ts
     -- Keep feeding network clients even if so.
-    (fulls, readies) <- atomically $ do
-        -- I want some partitionM - listing, zipping, and unlisting is dumb.
-        clients <- M.toList <$> readTVar ss.clients
-        fullStatuses <- mapM isFullChannel $ snd <$> clients
-        let clientFullPairs = zip clients fullStatuses
-            (f, r) = partition snd clientFullPairs
-            (f', r') = (M.fromList $ fst <$> f, M.fromList $ fst <$> r)
-        -- Cull full channels.
+    fulls <- atomically $ do
+        clients <- readTVar ss.clients
+        fulls <- filterM (isFullChannel . snd) $ M.toList clients
         -- TODO: drain them too? Best to just give up on those.
-        mapM_ closeChannel f'
-        -- Keep alive channels.
-        writeTVar ss.clients r'
-        pure (f', r')
+        mapM_ (closeChannel . snd) fulls
+        let readies = foldr (M.delete . fst) clients fulls
+        writeTVar ss.clients readies
+        -- We just saw that these have room, so they can't block.
+        mapM_ (`writeChannel` ts) readies
+        pure $ fst <$> fulls
 
-    forM_ (M.keys fulls) $ \k -> slog $ show k <> " dropped for not keeping up"
-    forM_ (M.elems readies) $ \c -> mapM_ (atomically . Channel.try . writeChannel c) ts
+    forM_ fulls $ \k -> slog $ show k <> " dropped for not keeping up"
 
 feed :: Channel c => ServerState -> Reader c ParsedLine -> IO ()
 feed ss source = do
@@ -356,8 +349,8 @@ serve' ss serverName sock who = do
         -- Send everything that's been queued.
         fix $ \loop -> atomically (drainChannel chanR) >>= \case
                 [] -> pure ()
-                drainedLines -> do
-                    NBS.sendAll sock . T.encodeUtf8 . T.unlines $ drainedLines
+                drainedBatches -> do
+                    NBS.sendAll sock . T.encodeUtf8 . T.unlines $ concat drainedBatches
                     loop
 
 doHandshake :: Text -> Socket -> SockAddr ->  IO ()
