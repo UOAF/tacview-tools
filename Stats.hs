@@ -18,9 +18,11 @@ import Data.Maybe
 import Data.Ord (Down(..))
 import Data.Ratio
 import Data.Tacview
+import Data.Tacview.CommandLine
 import Data.Tacview.Source qualified as Tacview
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Data.Void
 import GHC.Data.Word64Map qualified as WM
 import Numeric
@@ -43,20 +45,12 @@ parseArgs = Args <$> parseZipIn where
 
 main :: IO ()
 main = do
-    -- lol Windows
-    hSetNewlineMode stdin noNewlineTranslation
-    hSetNewlineMode stdout noNewlineTranslation
-    hSetNewlineMode stderr noNewlineTranslation
-
     -- lol IO
     hSetBuffering stdin $ BlockBuffering Nothing
     hSetBuffering stdout $ BlockBuffering Nothing
     hSetBuffering stderr $ BlockBuffering Nothing
 
-    let parser = customExecParser (prefs showHelpOnError) parseInfo
-        parseInfo = info (parseArgs <**> helper) $
-            progDesc "Replays ACMI files at the rate they were recorded"
-    parser >>= run
+    runMain "Replays ACMI files at the rate they were recorded" parseArgs run
 
 run :: Args -> IO ()
 run Args{..} = do
@@ -68,12 +62,12 @@ run Args{..} = do
         pure s
     end <- getTime Monotonic
     let dt = end - start
-        dts = showFFloat (Just 2) (realToFrac dt :: Double) ""
-    hPutStrLn stderr $ "\nin " <> dts <> " seconds"
+        dts = T.pack $ showFFloat (Just 2) (realToFrac dt :: Double) ""
+    T.hPutStrLn stderr $ "\nin " <> dts <> " seconds"
     hFlush stderr
-    putStrLn "Update rates by type in Hz:"
-    M.foldMapWithKey (\k v -> putStrLn $ showDeltaStats k v) stats.deltaStats
-    putStrLn ""
+    T.putStrLn "Update rates by type in Hz:"
+    M.foldMapWithKey (\k v -> T.putStrLn $ showDeltaStats k v) stats.deltaStats
+    T.putStrLn ""
     printCounts stats.counts
 
 -- Append for each dt between objects - i.e., when `liveObjects !? o` is `Just prev`.
@@ -98,9 +92,9 @@ appendDelta dt p = assert (dt >= 0) DeltaStats{..} where
     totalDelta = p.totalDelta + dt
     numDeltas = p.numDeltas + 1
 
-showDeltaStats :: Text -> DeltaStats -> String
+showDeltaStats :: Text -> DeltaStats -> Text
 showDeltaStats t s = mconcat [
-    T.unpack t,
+    t,
     ": mean ",
     showHz (s.totalDelta / fromIntegral s.numDeltas),
     ", min ",
@@ -108,20 +102,20 @@ showDeltaStats t s = mconcat [
     ", max ",
     showHz s.minDelta
     ] where
-    showHz :: Double -> String
+    showHz :: Double -> Text
     showHz 0 = "∞"
-    showHz d = showFFloat (Just 3) (1 / d) ""
+    showHz d = T.pack $ showFFloat (Just 3) (1 / d) ""
 
 printCounts :: HashMap Text Int -> IO ()
 printCounts cs = do
     let cs' = HM.toList cs
         total = sum $ fmap snd cs'
         scs = sortOn (Down . snd) cs'
-    putStrLn $ "Counts (" <> show total <> " lines total):"
+    T.putStrLn $ "Counts (" <> T.show total <> " lines total):"
     let percentage :: Int -> Int
         percentage v = round $ fromIntegral v / (fromIntegral total :: Double) * 100
-        line (k, v) = show (percentage v) <> "% " <> T.unpack k <> " (" <> show v <> " lines)"
-    mapM_ putStrLn $ fmap line scs
+        line (k, v) = T.show (percentage v) <> "% " <> k <> " (" <> T.show v <> " lines)"
+    mapM_ T.putStrLn $ fmap line scs
 
 data ObjectState = ObjectState {
     lastSeen :: Double,
@@ -189,7 +183,7 @@ updateTypeStats (Just dt) objType prev = M.insertWith app objType first prev whe
 
 progress :: Maybe Tacview.SourceLength -> Tacview.SourceProgress -> IO Void
 progress mlen i = do
-    hPutStr stderr "waiting for input..."
+    T.hPutStr stderr "waiting for input..."
     hFlush stderr
     let waitForInput = do
             -- Polling is bad but I'll take it instead of busting out STM just yet.
@@ -208,15 +202,15 @@ printProgress :: Maybe Tacview.SourceLength -> Tacview.SourceProgress -> Maybe I
 printProgress mlen i mn = do
     i' <- readIORef i.lines
     b <- readIORef i.bytes
-    let cc = clearFromCursorToLineBeginningCode
+    let cc = T.pack clearFromCursorToLineBeginningCode
         donePercent = case mlen of
-            Just (Tacview.SourceLength len) -> " (" <> show (round $ b % len * 100) <> "% done)"
+            Just (Tacview.SourceLength len) -> " (" <> T.show (round $ b % len * 100) <> "% done)"
             Nothing -> ""
-    hPutStr stderr $ mconcat [
+    T.hPutStr stderr $ mconcat [
         cc,
         "\r",
-        showChar (spinny mn) " Read ",
-        show i',
+        T.cons (spinny mn) " Read ",
+        T.show i',
         " lines",
         donePercent
         ]

@@ -41,6 +41,7 @@ library
     import: shared
     exposed-modules: Data.Tacview.Annotate
                      Data.Tacview
+                     Data.Tacview.CommandLine
                      Data.Tacview.Delta
                      Data.Tacview.Ignores
                      Data.Tacview.Ingest
@@ -56,6 +57,7 @@ library
                    containers,
                    ghc,
                    hoare,
+                   optparse-applicative,
                    pipes,
                    pipes-bytestring,
                    stm,
@@ -81,6 +83,7 @@ executable tacview-filter
                    clock,
                    optparse-applicative,
                    stm,
+                   text,
 
 executable tacview-replay
     import: exeopts

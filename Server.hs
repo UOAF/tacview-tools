@@ -15,6 +15,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe
 import Data.Tacview
+import Data.Tacview.CommandLine
 import Data.Tacview.Delta
 import Data.Tacview.Ingest qualified as Tacview
 import Data.Tacview.Rewrite
@@ -22,6 +23,7 @@ import Data.Tacview.Sink qualified as Tacview
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Data.Word
@@ -39,7 +41,7 @@ import System.Timeout
 data Args = Args {
     zipOutput :: Maybe FilePath,
     port :: Maybe Word16,
-    serverName :: Text,
+    serverName :: String,
     shouldMinify :: Tacview.ShouldMinifyIds,
     zipInput :: Maybe FilePath
 }
@@ -64,7 +66,8 @@ parseArgs = Args <$> parseZipOut <*> parsePort <*> parseName <*> parseMini <*> p
         long "port",
         help "Serve ACMI on this port (Tacview default is 42674)"
         ]
-    parseName = fmap T.pack . strOption $ mconcat [
+    parseName :: Parser String
+    parseName = strOption $ mconcat [
         short 'n',
         long "server-name",
         help "Server name shown to Tacview clients",
@@ -77,20 +80,12 @@ parseArgs = Args <$> parseZipOut <*> parsePort <*> parseName <*> parseMini <*> p
 
 main :: IO ()
 main = withSocketsDo $ do
-    -- lol Windows
-    hSetNewlineMode stdin noNewlineTranslation
-    hSetNewlineMode stdout noNewlineTranslation
-    hSetNewlineMode stderr noNewlineTranslation
-
     -- lol IO
     hSetBuffering stderr LineBuffering
     hSetBuffering stdin $ BlockBuffering Nothing
     hSetBuffering stdout $ BlockBuffering Nothing
 
-    let parser = customExecParser (prefs showHelpOnError) parseInfo
-        parseInfo = info (parseArgs <**> helper) $
-            progDesc "Serves and filters ACMI"
-    parser >>= run
+    runMain "Serves and filters ACMI" parseArgs run
 
 data ServerState = ServerState {
     fileStream :: Maybe (TBCQWriter Text),
@@ -138,7 +133,7 @@ withFileStream tacOut f = do
     let go q = (Tacview.withSinkZip tacOut ($ q) >> pure True) `catch` warn
         warn :: IOException -> IO Bool
         warn e = do
-            slog $ "Warning: can't save a copy to " <> tacOut <> ", continuing without it: " <> show e
+            slog $ "Warning: can't save a copy to " <> T.pack tacOut <> ", continuing without it: " <> T.show e
             pure False
     (res, saved) <- pipeline (newTBCQueueIO 1024) f go
     unless saved exitFailure
@@ -155,7 +150,8 @@ run Args{..} =
             -- except the network library still isn't tied up to WinIO,
             -- so we block indefinitely and uncancellably (that's a word, right?)
             -- in accept().
-            async (server ss serverName p) >>= link
+            name <- argText serverName
+            async (server ss name p) >>= link
             void piped
         Nothing -> void piped
 
@@ -163,7 +159,7 @@ run Args{..} =
     -- Close all clients and make sure not to not wait for anyone new.
     -- If the output file failed, its end of the pipeline already closed the channel.
     saving <- atomically $ maybe (pure False) (fmap not . isClosedChannel) ss.fileStream
-    slog $ "End of input" <> if saving then maybe "" (", finishing " <>) zipOutput else ""
+    slog $ "End of input" <> if saving then maybe "" ((", finishing " <>) . T.pack) zipOutput else ""
     atomically $ do
         writeTVar ss.closing True
         clients <- readTVar ss.clients
@@ -186,9 +182,9 @@ stderrLock = unsafePerformIO $ newMVar ()
 {-# NOINLINE stderrLock #-}
 
 -- TODO: Actual contravariant tracing?
-slog :: String -> IO ()
+slog :: Text -> IO ()
 slog s = withMVar stderrLock . const $ do
-    hPutStrLn stderr s
+    T.hPutStrLn stderr s
 
 -- | Write out to each client, dropping those that can't keep up.
 writeToClients :: ServerState -> [ParsedLine] -> IO ()
@@ -208,7 +204,7 @@ writeToClients ss pl = unless (null pl) $ do
         mapM_ (`writeChannel` ts) readies
         pure $ fst <$> fulls
 
-    forM_ fulls $ \k -> slog $ show k <> " dropped for not keeping up"
+    forM_ fulls $ \k -> slog $ T.show k <> " dropped for not keeping up"
 
 feed :: Channel c => ServerState -> Reader c ParsedLine -> IO ()
 feed ss source = do
@@ -300,7 +296,7 @@ server ss serverName port = do
     bracket (openSocket bindAddr) close $ \lsock -> do
         setSocketOption lsock ReuseAddr 1
         bind lsock $ addrAddress bindAddr
-        slog $ "Listening on port " <> show port
+        slog $ "Listening on port " <> T.show port
         listen lsock 32
         forever $ do
             (sock, addr) <- accept lsock
@@ -318,7 +314,7 @@ serve ss serverName sock who = (c `catch` handler) `finally` close sock where
         ok <- doHandshake serverName sock who
         when ok $ serve' ss sock who
     handler :: IOException -> IO ()
-    handler e = slog $ show who <> " hung up: " <> show e
+    handler e = slog $ T.show who <> " hung up: " <> T.show e
 
 serve' :: ServerState -> Socket -> SockAddr -> IO ()
 serve' ss sock who = do
@@ -345,7 +341,7 @@ serve' ss sock who = do
             rewritten = rewrite <$> loLines
             syncBytes = T.encodeUtf8 $ T.unlines $ glLines <> fmap showLine rewritten
         NBS.sendAll sock syncBytes
-        slog $ show who <> " synced (" <> show (length loLines) <> " objects)"
+        slog $ T.show who <> " synced (" <> T.show (length loLines) <> " objects)"
 
         -- Don't send one line at a time if we can help it;
         -- Send everything that's been queued.
@@ -358,19 +354,19 @@ serve' ss sock who = do
 -- | Returns True if we should serve the client.
 doHandshake :: Text -> Socket -> SockAddr -> IO Bool
 doHandshake tname sock who = do
-    slog $ show who <> " handshake"
+    slog $ T.show who <> " handshake"
     let sh = serverHandshake tname
     NBS.sendAll sock sh
     mresponse <- timeout (round 5e6) $ parseClientHandshake <$> rxClientHandshake sock ""
     case mresponse of
         Nothing -> do
-            slog $ show who <> " timed out"
+            slog $ T.show who <> " timed out"
             pure False
         Just (Left e) -> do
-            slog $ show who <> " had bad handshake:\n" <> T.unpack e
+            slog $ T.show who <> " had bad handshake:\n" <> e
             pure False
         Just (Right c) -> do
-            slog $ show who <> " connected as " <> T.unpack c
+            slog $ T.show who <> " connected as " <> c
             pure True
 
 serverHandshake :: Text -> BS.ByteString

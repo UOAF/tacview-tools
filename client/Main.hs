@@ -4,21 +4,15 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Internal (c2w)
 import Data.ByteString.Lazy qualified as BSL
 import Data.Text.Encoding qualified as T
-import Data.Text.IO qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TL
-import Data.Text.Lazy.IO qualified as TL
 import Network.Socket
 import Network.Socket.ByteString qualified as NBS
 import System.IO
 
 main :: IO ()
 main = withSocketsDo $ do
-    -- lol Windows
-    hSetNewlineMode stdin noNewlineTranslation
-    hSetNewlineMode stdout noNewlineTranslation
-    hSetNewlineMode stderr noNewlineTranslation
-
     -- lol IO
     hSetBuffering stderr LineBuffering
     hSetBuffering stdin $ BlockBuffering Nothing
@@ -67,4 +61,4 @@ handleBuf b = do
     -- Decode to UTF-8 and throw out the blank ones
     let bufLines = filter (not . TL.null) . TL.lines $ TL.decodeUtf8 b
     -- TODO: Do something with the decoded lines. For now we'll just print them.
-    mapM_ TL.putStrLn bufLines
+    mapM_ (T.putStrLn . TL.toStrict) bufLines

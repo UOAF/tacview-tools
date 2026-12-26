@@ -76,8 +76,8 @@ withOutput mfp f = case mfp of
         | txtExt `isSuffixOf` fp -> withTxt (filtered txtExt fp) f
         | otherwise -> fail "expected a .zip.acmi or .txt.acmi file"
   where
-    filtered ext fp = dropEnd (length ext) fp <> "-filtered" <> ext
-    dropEnd n = T.unpack . T.dropEnd n . T.pack
+    -- Don't use Text here. It can't hold file names that aren't valid UTF-8.
+    filtered ext fp = take (length fp - length ext) fp <> "-filtered" <> ext
 
 withTxt :: FilePath -> ((ByteProducer -> IO ()) -> IO r) -> IO r
 withTxt fp f = withBinaryFile fp WriteMode $ \h ->

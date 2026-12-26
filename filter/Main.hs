@@ -11,11 +11,14 @@ import Control.Monad
 import Data.IORef
 import Data.Ratio
 import Data.Tacview
+import Data.Tacview.CommandLine
 import Data.Tacview.Ignores as Ignores
 import Data.Tacview.Sink qualified as Tacview
 import Data.Tacview.Source
 import Data.Tacview.Ingest qualified as Tacview
 import Data.Tacview.Rewrite
+import Data.Text qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Data.Void
 import Numeric
 import Options.Applicative
@@ -45,20 +48,12 @@ parseArgs = Args <$> parseZipIn <*> parseNoProgress where
 
 main :: IO ()
 main = do
-    -- lol Windows
-    hSetNewlineMode stdin noNewlineTranslation
-    hSetNewlineMode stdout noNewlineTranslation
-    hSetNewlineMode stderr noNewlineTranslation
-
     -- lol IO
     hSetBuffering stderr $ BlockBuffering Nothing
     hSetBuffering stdin $ BlockBuffering Nothing
     hSetBuffering stdout $ BlockBuffering Nothing
 
-    let parser = customExecParser (prefs showHelpOnError) parseInfo
-        parseInfo = info (parseArgs <**> helper) $
-            progDesc "Ensmallens ACMI files"
-    parser >>= runFilter
+    runMain "Ensmallens ACMI files" parseArgs runFilter
 
 runFilter :: Args -> IO ()
 runFilter Args{..} = do
@@ -88,24 +83,23 @@ runFilter Args{..} = do
 
     end <- getTime Monotonic
     let dt = end - start
-        dts = showFFloat (Just 2) (realToFrac dt :: Double) ""
+        dts = T.pack $ showFFloat (Just 2) (realToFrac dt :: Double) ""
     unless noProgress $ do
         -- Clear any progress bar
-        hClearFromCursorToLineBeginning stderr
-        hCursorDownLine stderr 0
-    hPutStrLn stderr $ "in " <> dts <> " seconds"
-    hPutStrLn stderr $ show f <> " lines ignored"
+        T.hPutStr stderr . T.pack $ clearFromCursorToLineBeginningCode <> cursorDownLineCode 0
+    T.hPutStrLn stderr $ "in " <> dts <> " seconds"
+    T.hPutStrLn stderr $ T.show f <> " lines ignored"
     -- Hmm: https://gitlab.haskell.org/ghc/ghc/-/issues/22468
     -- https://github.com/haskell/core-libraries-committee/issues/112
-    hPutStrLn stderr $ mconcat [
-        show o,
+    T.hPutStrLn stderr $ mconcat [
+        T.show o,
         "/",
-        show i,
+        T.show i,
         " total lines out/in (",
-        showFFloat (Just 2) (realToFrac $ o % i * 100) "% original size)"
+        T.pack $ showFFloat (Just 2) (realToFrac $ o % i * 100) "% original size)"
         ]
     let perSec = fromIntegral i / toRational dt
-    hPutStrLn stderr $ show (round perSec :: Integer) <> " lines/second"
+    T.hPutStrLn stderr $ T.show (round perSec :: Integer) <> " lines/second"
 
 -- Need an easy channel combinator for this
 rewrites :: Channel c => Reader c ParsedLine -> Writer c ParsedLine -> IO ()
@@ -113,11 +107,11 @@ rewrites src sink = consumeChannel src $ \p -> do
     atomically $ writeChannel' sink $ rewrite p
 
 progress :: Maybe SourceLength -> SourceProgress -> IORef Integer -> IO Void
-progress mlen i o = progress' mlen i o `onException` hPutStr stderr "\n\n"
+progress mlen i o = progress' mlen i o `onException` T.hPutStr stderr "\n\n"
 
 progress' :: Maybe SourceLength -> SourceProgress -> IORef Integer -> IO Void
 progress' mlen i o = do
-    hPutStr stderr "waiting for input..."
+    T.hPutStr stderr "waiting for input..."
     hFlush stderr
     let waitForInput = do
             -- Polling is bad but I'll take it instead of busting out STM just yet.
@@ -137,18 +131,18 @@ printProgress mlen i o mn = do
     i' <- readIORef i.lines
     b <- readIORef i.bytes
     o' <- readIORef o
-    let cc = clearFromCursorToLineBeginningCode
+    let cc = T.pack clearFromCursorToLineBeginningCode
         donePercent = case mlen of
-            Just (SourceLength len) -> ", " <> show (round $ b % len * 100) <> "% done"
+            Just (SourceLength len) -> ", " <> T.show (round $ b % len * 100) <> "% done"
             Nothing -> ""
-        compressedPercent = show $ round $ (o' % max 1 i') * 100
-    hPutStr stderr $ mconcat [
+        compressedPercent = T.show $ round $ (o' % max 1 i') * 100
+    T.hPutStr stderr $ mconcat [
         cc,
         "\r",
-        showChar (spinny mn) " ",
-        show o',
+        T.cons (spinny mn) " ",
+        T.show o',
         "/",
-        show i',
+        T.show i',
         " lines out/in (",
         compressedPercent,
         "% original size",

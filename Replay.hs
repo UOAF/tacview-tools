@@ -7,10 +7,11 @@ import Control.Concurrent.TBCQueue
 import Control.Monad
 import Data.Fixed
 import Data.Tacview (parseTime)
+import Data.Tacview.CommandLine
 import Data.Tacview.Source qualified as Tacview
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.IO qualified as T
+import Data.Text.IO.Utf8 qualified as T
 import Options.Applicative
 import System.Clock.Seconds
 import System.IO
@@ -29,20 +30,12 @@ parseArgs = Args <$> parseZipIn where
 
 main :: IO ()
 main = do
-    -- lol Windows
-    hSetNewlineMode stdin noNewlineTranslation
-    hSetNewlineMode stdout noNewlineTranslation
-    hSetNewlineMode stderr noNewlineTranslation
-
     -- lol IO
     hSetBuffering stdout $ BlockBuffering Nothing
     hSetBuffering stdin $ BlockBuffering Nothing
     hSetBuffering stderr $ BlockBuffering Nothing
 
-    let parser = customExecParser (prefs showHelpOnError) parseInfo
-        parseInfo = info (parseArgs <**> helper) $
-            progDesc "Replays ACMI files at the rate they were recorded"
-    parser >>= run
+    runMain "Replays ACMI files at the rate they were recorded" parseArgs run
 
 run :: Args -> IO ()
 run Args{..} = Tacview.withSource zipInput $ \src _ _ ->
