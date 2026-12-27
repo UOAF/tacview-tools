@@ -45,7 +45,7 @@ constraints: any.StateVar ==1.2.2,
              hashable -arch-native -random-initial-seed,
              any.hashtables ==1.4.2,
              hashtables -bounds-checking -debug -detailed-profiling -portable -sse42 +unsafe-tricks,
-             any.hoare ==0.2.0.0,
+             any.hoare ==0.2.2,
              any.hpc ==0.7.0.2,
              any.hsc2hs ==0.68.10,
              hsc2hs -in-ghc-tree,
@@ -107,4 +107,4 @@ constraints: any.StateVar ==1.2.2,
              void -safe,
              any.zlib ==0.7.1.1,
              zlib -bundled-c-zlib +non-blocking-ffi -pkg-config
-index-state: hackage.haskell.org 2026-12-26T00:47:41Z
+index-state: hackage.haskell.org 2026-12-27T21:35:36Z
